@@ -177,6 +177,35 @@ namespace SoftSway
             }
         }
 
+        /// <summary>
+        /// One-off velocity spike on a chain (Timeline impulses). Verlet velocity is Position - PrevPosition,
+        /// so shifting PrevPosition adds velocity without touching any stored parameter.
+        /// </summary>
+        public void Kick(bool breast, Vector3 worldDelta)
+        {
+            if (breast)
+            {
+                KickChain(GetBone(_cha, ChaInfo.DynamicBoneKind.BreastL), worldDelta);
+                KickChain(GetBone(_cha, ChaInfo.DynamicBoneKind.BreastR), worldDelta);
+            }
+            else
+            {
+                KickChain(GetBone(_cha, ChaInfo.DynamicBoneKind.HipL), worldDelta);
+                KickChain(GetBone(_cha, ChaInfo.DynamicBoneKind.HipR), worldDelta);
+            }
+        }
+
+        private static void KickChain(DynamicBone_Ver02 target, Vector3 worldDelta)
+        {
+            List<DynamicBone_Ver02.Particle> particles = target == null ? null : GetParticles(target);
+            if (particles == null) return;
+            for (int i = 1; i < particles.Count; i++) // particle 0 is the fixed root
+            {
+                DynamicBone_Ver02.Particle p = particles[i];
+                if (p != null) p.PrevPosition -= worldDelta * (0.6f + 0.4f * i / particles.Count);
+            }
+        }
+
         private static List<DynamicBone_Ver02.Particle> GetParticles(DynamicBone_Ver02 target)
         {
             return ParticlesField == null ? null : ParticlesField.GetValue(target) as List<DynamicBone_Ver02.Particle>;

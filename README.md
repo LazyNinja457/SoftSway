@@ -86,6 +86,28 @@ The line under these shows what the plugin currently sees, e.g. `Now: bra + top 
 
 Click **[+] Advanced** to see the exact values sent to the game for each bone: Damping, Elasticity, Stiffness and Inert. Tick **Edit raw values manually** to take full control of each bone. Manual mode starts from your current slider result, so nothing jumps. Click **Use sliders** to go back.
 
+### Soft flesh tab (new in 1.1, all off by default)
+
+These deform the skin mesh itself, on top of the jiggle bones. Each one is **off** until you tick it, so old cards look exactly as before.
+
+| Option | What it does |
+|---|---|
+| **Touch / Dent** | Fingertips and palms of *other* characters press into the skin, which springs back softly when they let go. *Dent depth* sets how deep; *Spring back* sets how fast it recovers (low = gooey). Tick *Own hands too* if a character should dent themselves. |
+| **Face Wobble** | Cheeks lag a little behind quick head movement and settle back. |
+| **Limb Jelly** | Thighs, calves and upper arms jiggle when the character moves. |
+| **Poke buttons** | Give the breasts, butt or cheeks a single bounce right now. Handy for testing. |
+
+The status line at the bottom says whether the mesh is *active* or *sleeping*. When nothing is moving or touching, it costs nothing.
+
+### Timeline (Studio)
+
+If you have [Timeline](https://github.com/IllusionMods/KK_Plugins) installed, Soft Sway adds tracks you can keyframe on a character:
+
+- **Sliders:** breast/butt bounce, softness, motion response and droop, plus dent depth, dent recovery, face wobble and limb jelly amount.
+- **Impulses:** *Breast Impulse*, *Butt Impulse*, *Cheek Impulse*. In the Soft flesh tab, turn the impulse on and add a keyframe where the hit should happen, then turn it off and add another keyframe a little later. Each off → on change fires **one** bounce.
+
+Without Timeline, the plugin works normally and these tracks just don't appear.
+
 ### Presets and defaults
 
 - **Save a preset:** type a name under *My presets* and click **Save**. Click the name later to load it onto any character.
@@ -114,6 +136,14 @@ Soft Sway takes over those same bones instead of adding new physics on top. That
 6. **Clean off switch.** Before changing anything, the plugin remembers the game's original values. Turning a part or character off puts those back exactly.
 7. **Saving.** Settings are stored inside the character card (and Studio scenes). Cards are only touched if Soft Sway is actually used on that character.
 
+**Soft flesh (mesh) features:**
+
+- **Own copy of the mesh.** Each character gets a private copy of its body (`o_body_a`) and face (`cf_O_face`) mesh, so other characters using the same base mesh are never affected. Eyes, lashes, teeth and tongue are never touched. Turning the features off puts the game's original mesh back.
+- **No torn seams.** Copies of a vertex that sit at the same spot (texture seams) always move together. Real openings, like the neck edge where body and head meet, are locked in place and the effect fades in over the next two rows of vertices.
+- **Springs, not a full simulation.** Limb Jelly and Face Wobble are a few springs per character (thighs, calves, upper arms, cheeks). The game's own skin weights decide how much each part of the skin follows them.
+- **Dents follow the real surface.** Touches are measured against the skin's current shape, including facial expressions and mouth shapes, and shading is updated without seam lines.
+- **Sleeps when idle.** If no hand is near and everything has settled, no mesh work happens at all.
+
 Based on ideas from [BreastPhysicsController](https://github.com/IllusionMods/BreastPhysicsController) (native bone control, card saving, restoring originals) and [SomaDynamics](https://github.com/DevoLutioner/SomaDynamics) (simple feel sliders, presets, males off by default). The code is new.
 
 ---
@@ -141,6 +171,8 @@ Based on ideas from [BreastPhysicsController](https://github.com/IllusionMods/Br
 | "No breast/butt physics bones" message | The character is low-poly or still loading. Wait a moment, or use the full model. |
 | Physics feel wrong or jumpy | Make sure BreastPhysicsController / SomaDynamics breast & butt control are turned off. |
 | Settings lost after reloading | Save the card or scene after changing settings. |
+| Soft flesh does nothing | Each option must be ticked in the *Soft flesh* tab. Touch / Dent needs another character's hand on the skin (or *Own hands too*). |
+| Body looks wrong with an uncensor or body-mesh mod | Soft flesh copies whatever mesh the character has and re-copies it if another mod swaps it. If something still looks off, untick the Soft flesh options for that character and report it. |
 | Males don't jiggle | Intended by default. Tick *Enable* for that character, or turn off *Males off by default*. |
 
 Found a bug? Open an issue and attach your `BepInEx\LogOutput.log`.

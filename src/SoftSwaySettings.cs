@@ -146,6 +146,62 @@ namespace SoftSway
         }
     }
 
+    /// <summary>
+    /// Mesh-level soft-body features (SoftFleshDeformer). Everything defaults to Off so cards saved
+    /// before these features existed behave exactly as before. Stored under new keys only.
+    /// </summary>
+    public sealed class FleshSettings
+    {
+        public bool TouchEnabled;          // Touch / Dent
+        public float TouchDepth = 1f;      // 0..2, how deep fingers and palms press in
+        public float TouchRecovery = 1f;   // 0..2, how fast the dent springs back (low = slow, gooey)
+        public bool TouchSelf;             // own hands dent own body too
+
+        public bool FaceEnabled;           // Face Wobble
+        public float FaceAmount = 1f;      // 0..2
+
+        public bool LimbEnabled;           // Limb Jelly
+        public float LimbAmount = 1f;      // 0..2
+
+        public bool AnyEnabled { get { return TouchEnabled || FaceEnabled || LimbEnabled; } }
+
+        public void CopyFrom(FleshSettings o)
+        {
+            TouchEnabled = o.TouchEnabled;
+            TouchDepth = o.TouchDepth;
+            TouchRecovery = o.TouchRecovery;
+            TouchSelf = o.TouchSelf;
+            FaceEnabled = o.FaceEnabled;
+            FaceAmount = o.FaceAmount;
+            LimbEnabled = o.LimbEnabled;
+            LimbAmount = o.LimbAmount;
+        }
+
+        internal void Write(Dictionary<string, object> d)
+        {
+            d["touch.enabled"] = TouchEnabled;
+            d["touch.depth"] = TouchDepth;
+            d["touch.recovery"] = TouchRecovery;
+            d["touch.self"] = TouchSelf;
+            d["face.enabled"] = FaceEnabled;
+            d["face.amount"] = FaceAmount;
+            d["limb.enabled"] = LimbEnabled;
+            d["limb.amount"] = LimbAmount;
+        }
+
+        internal void Read(Dictionary<string, object> d)
+        {
+            TouchEnabled = Val.Bool(d, "touch.enabled", TouchEnabled);
+            TouchDepth = Val.Float(d, "touch.depth", 0f, RegionSettings.SliderMax, TouchDepth);
+            TouchRecovery = Val.Float(d, "touch.recovery", 0f, RegionSettings.SliderMax, TouchRecovery);
+            TouchSelf = Val.Bool(d, "touch.self", TouchSelf);
+            FaceEnabled = Val.Bool(d, "face.enabled", FaceEnabled);
+            FaceAmount = Val.Float(d, "face.amount", 0f, RegionSettings.SliderMax, FaceAmount);
+            LimbEnabled = Val.Bool(d, "limb.enabled", LimbEnabled);
+            LimbAmount = Val.Float(d, "limb.amount", 0f, RegionSettings.SliderMax, LimbAmount);
+        }
+    }
+
     /// <summary>Everything stored per character (on the card) and in preset files.</summary>
     public sealed class CharacterSettings
     {
@@ -154,6 +210,7 @@ namespace SoftSway
         public bool Enabled;
         public RegionSettings Breast = new RegionSettings(Region.Breast);
         public RegionSettings Butt = new RegionSettings(Region.Butt);
+        public FleshSettings Flesh = new FleshSettings();
 
         public RegionSettings Get(Region region)
         {
@@ -172,6 +229,7 @@ namespace SoftSway
             Enabled = o.Enabled;
             Breast.CopyFrom(o.Breast);
             Butt.CopyFrom(o.Butt);
+            Flesh.CopyFrom(o.Flesh);
         }
 
         public Dictionary<string, object> ToDictionary()
@@ -180,6 +238,7 @@ namespace SoftSway
             d["enabled"] = Enabled;
             Breast.Write(d, "breast.");
             Butt.Write(d, "butt.");
+            Flesh.Write(d);
             return d;
         }
 
@@ -190,6 +249,7 @@ namespace SoftSway
             c.Enabled = Val.Bool(d, "enabled", c.Enabled);
             c.Breast.Read(d, "breast.");
             c.Butt.Read(d, "butt.");
+            c.Flesh.Read(d); // missing on older cards -> stays Off
             return c;
         }
 

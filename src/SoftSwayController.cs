@@ -18,6 +18,14 @@ namespace SoftSway
         public CharacterSettings Settings = new CharacterSettings();
 
         private NativeChainApplier _applier;
+        private SoftFleshDeformer _flesh;
+
+        /// <summary>Mesh soft-body (Touch / Dent, Face Wobble, Limb Jelly). Null until the first reload.</summary>
+        internal SoftFleshDeformer Flesh { get { return _flesh; } }
+
+        // Impulse triggers (Breast, Butt, Cheek). Runtime only, never saved to the card.
+        public const int ImpulseBreast = 0, ImpulseButt = 1, ImpulseCheek = 2;
+        private readonly bool[] _impulse = new bool[3];
 
         // Created once per character so applying in LateUpdate allocates nothing.
         private readonly BoneValues[] _breastBuffer = NewBuffer(Region.Breast);
@@ -55,6 +63,7 @@ namespace SoftSway
         protected override void OnDestroy()
         {
             All.Remove(this);
+            if (_flesh != null) _flesh.Restore();
             base.OnDestroy();
         }
 
@@ -72,6 +81,9 @@ namespace SoftSway
             // Put the previous card's chains back before taking over the new ones.
             if (_applier != null) _applier.RestoreAll();
             _applier = new NativeChainApplier(ChaControl);
+            if (_flesh != null) _flesh.Restore(); // original meshes back before the new card loads
+            _flesh = new SoftFleshDeformer(ChaControl);
+            for (int i = 0; i < _impulse.Length; i++) _impulse[i] = false;
 
             PluginData data = GetExtendedData();
             _hadCardData = data != null && data.data != null && data.data.ContainsKey(DataKey);
@@ -111,6 +123,9 @@ namespace SoftSway
         private void LateUpdate()
         {
             if (ChaControl == null || !ChaControl.loadEnd || _applier == null) return;
+
+            bool on = Settings.Enabled && SoftSwayPlugin.MasterSwitch.Value;
+            _flesh.Tick(on ? Settings.Flesh : null, this);
 
             CurrentWear = DetectWear();
             CurrentSize = DetectBreastSize();
@@ -240,6 +255,41 @@ namespace SoftSway
                 if (All[i] != null && All[i].ChaControl != null && ReferenceEquals(All[i].ChaControl.bustGravity, gravity))
                     return All[i];
             return null;
+        }
+
+        /// <summary>
+        /// Called by Timeline while scrubbing/playing. Chains are rebuilt only when a chain value changed
+        /// (rebuilding resets the game's simulation), the mesh deformer is woken either way.
+        /// </summary>
+        internal void MarkTimelineDirty(bool chains)
+        {
+            _touched = true;
+            if (chains) _dirty = true;
+            if (_flesh != null) _flesh.Wake();
+        }
+
+        public bool GetImpulse(int which) { return _impulse[which]; }
+
+        /// <summary>
+        /// Rising-edge trigger: only a false -> true change fires, so a Timeline keyframe held "on"
+        /// gives exactly one velocity spike instead of a continuous force.
+        /// </summary>
+        public void SetImpulse(int which, bool value)
+        {
+            bool fire = value && !_impulse[which];
+            _impulse[which] = value;
+            if (fire) FireImpulse(which, 1f);
+        }
+
+        /// <summary>One velocity spike right now (UI "poke" buttons and Timeline triggers).</summary>
+        public void FireImpulse(int which, float strength)
+        {
+            if (ChaControl == null || !Settings.Enabled || !SoftSwayPlugin.MasterSwitch.Value) return;
+            float scale = _flesh != null ? _flesh.BodyScale : 0.5f;
+            Vector3 up = ChaControl.transform.up;
+            if (which == ImpulseBreast && _applier != null) _applier.Kick(true, up * (scale * 0.03f * strength));
+            else if (which == ImpulseButt && _applier != null) _applier.Kick(false, up * (scale * 0.025f * strength));
+            else if (which == ImpulseCheek && _flesh != null) _flesh.KickCheeks(strength);
         }
 
         /// <summary>Re-apply on every character, e.g. after the master switch changes.</summary>

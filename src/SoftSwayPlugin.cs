@@ -10,11 +10,12 @@ namespace SoftSway
 {
     [BepInPlugin(GUID, PluginName, Version)]
     [BepInDependency(KoikatuAPI.GUID, KoikatuAPI.VersionConst)]
+    [BepInDependency(TimelineCompat.TimelineGuid, BepInDependency.DependencyFlags.SoftDependency)]
     public sealed class SoftSwayPlugin : BaseUnityPlugin
     {
         public const string GUID = "softsway.koikatsu";
         public const string PluginName = "Soft Sway";
-        public const string Version = "1.0.0";
+        public const string Version = "1.1.0";
 
         internal static ManualLogSource Log;
 
@@ -56,6 +57,12 @@ namespace SoftSway
             CharacterApi.RegisterExtraBehaviour<SoftSwayController>(GUID);
 
             _window = new SoftSwayWindow();
+        }
+
+        private void Start()
+        {
+            // After every plugin finished loading, as KKAPI requires for IsTimelineAvailable.
+            TimelineCompat.Init();
         }
 
         private void Update()

@@ -14,7 +14,7 @@ namespace SoftSway
         public bool Visible;
 
         private Rect _rect = new Rect(40f, 120f, Width, 10f);
-        private Region _tab = Region.Breast;
+        private int _tab; // 0 breasts, 1 butt, 2 soft flesh
         private SoftSwayController _selected;
         private SoftSwayController _lastFollowed;
         private bool _showAdvanced;
@@ -27,7 +27,8 @@ namespace SoftSway
 
         private GUIStyle _bold, _header, _small, _selectedButton;
 
-        private static readonly string[] Tabs = { "Breasts", "Butt" };
+        private static readonly string[] Tabs = { "Breasts", "Butt", "Soft flesh" };
+        private const int FleshTab = 2;
 
         public void Draw()
         {
@@ -94,8 +95,9 @@ namespace SoftSway
                 GUILayout.Label("This character has no breast/butt physics bones right now (low-poly, or still loading).", _small);
 
             GUI.enabled = s.Enabled;
-            _tab = (Region)GUILayout.Toolbar((int)_tab, Tabs);
-            DrawRegion(s, _tab);
+            _tab = GUILayout.Toolbar(_tab, Tabs);
+            if (_tab == FleshTab) DrawFlesh(s.Flesh);
+            else DrawRegion(s, (Region)_tab);
             GUI.enabled = true;
 
             GUILayout.Space(6f);
@@ -205,6 +207,80 @@ namespace SoftSway
             GUILayout.EndHorizontal();
 
             GUI.enabled = wasEnabled;
+        }
+
+        private void DrawFlesh(FleshSettings f)
+        {
+            GUILayout.Label("Soft-body skin. Each option is off until you turn it on.", _small);
+            bool changed = false;
+
+            GUILayout.Label(B("Touch / Dent"), _header);
+            changed |= Toggle(ref f.TouchEnabled, " Hands press into the skin",
+                "Fingertips and palms of other characters push the skin in, and it springs back softly.");
+            GUI.enabled = _selected.Settings.Enabled && f.TouchEnabled;
+            changed |= Slider("Dent depth", "How deep a touch presses in.", ref f.TouchDepth, 0f, 2f, 1f);
+            changed |= Slider("Spring back", "How fast the dent recovers. Low = slow and gooey, high = quick and firm.", ref f.TouchRecovery, 0f, 2f, 1f);
+            changed |= Toggle(ref f.TouchSelf, " Own hands too", "Also dent from this character's own hands (can trigger while arms rest on the body).");
+            GUI.enabled = _selected.Settings.Enabled;
+
+            GUILayout.Label(B("Face Wobble"), _header);
+            changed |= Toggle(ref f.FaceEnabled, " Cheeks wobble with head movement",
+                "Cheeks lag a little behind fast head motion and settle back.");
+            GUI.enabled = _selected.Settings.Enabled && f.FaceEnabled;
+            changed |= Slider("Amount", "Size of the cheek wobble.", ref f.FaceAmount, 0f, 2f, 1f);
+            GUI.enabled = _selected.Settings.Enabled;
+
+            GUILayout.Label(B("Limb Jelly"), _header);
+            changed |= Toggle(ref f.LimbEnabled, " Thighs, calves and upper arms jiggle",
+                "Flesh on the limbs lags behind quick movement and wobbles back.");
+            GUI.enabled = _selected.Settings.Enabled && f.LimbEnabled;
+            changed |= Slider("Amount", "Size of the limb jiggle.", ref f.LimbAmount, 0f, 2f, 1f);
+            GUI.enabled = _selected.Settings.Enabled;
+
+            if (changed)
+            {
+                _selected.MarkChanged();
+                if (_selected.Flesh != null) _selected.Flesh.Wake();
+            }
+
+            GUILayout.Label(B("Impulses"), _header);
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button(new GUIContent("Poke breasts", "One bounce now."))) _selected.FireImpulse(SoftSwayController.ImpulseBreast, 1f);
+            if (GUILayout.Button(new GUIContent("Poke butt", "One bounce now."))) _selected.FireImpulse(SoftSwayController.ImpulseButt, 1f);
+            GUI.enabled = _selected.Settings.Enabled && f.FaceEnabled;
+            if (GUILayout.Button(new GUIContent("Poke cheeks", "One cheek wobble now (needs Face Wobble)."))) _selected.FireImpulse(SoftSwayController.ImpulseCheek, 1f);
+            GUI.enabled = _selected.Settings.Enabled;
+            GUILayout.EndHorizontal();
+
+            if (StudioAPI.InsideStudio)
+            {
+                GUILayout.Label("Timeline: set a trigger on here, then add a keyframe. Each off -> on keyframe fires once.", _small);
+                GUILayout.BeginHorizontal();
+                ImpulseToggle(SoftSwayController.ImpulseBreast, "Breast");
+                ImpulseToggle(SoftSwayController.ImpulseButt, "Butt");
+                ImpulseToggle(SoftSwayController.ImpulseCheek, "Cheek");
+                GUILayout.EndHorizontal();
+            }
+
+            SoftFleshDeformer d = _selected.Flesh;
+            string state = d == null || !d.HasClones ? "not in use"
+                : (d.Active ? "active" : "sleeping") + "  (body " + d.BodyVertexCount + ", face " + d.FaceVertexCount + " vertices)";
+            GUILayout.Label("Mesh: " + state, _small);
+        }
+
+        private void ImpulseToggle(int which, string label)
+        {
+            bool v = _selected.GetImpulse(which);
+            bool nv = GUILayout.Toggle(v, " " + label + " impulse");
+            if (nv != v) _selected.SetImpulse(which, nv);
+        }
+
+        private static bool Toggle(ref bool value, string label, string tip)
+        {
+            bool v = GUILayout.Toggle(value, new GUIContent(label, tip));
+            if (v == value) return false;
+            value = v;
+            return true;
         }
 
         private void DrawAdvanced(RegionSettings r, Region region)

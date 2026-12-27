@@ -12,6 +12,11 @@
   - Ignore non-skin facial meshes (`cf_O_eyeball`, `cf_O_eyelash`, `cf_O_tooth`).
   - Monitor `SkinnedMeshRenderer` blendshape weights and refresh `restVertices` whenever facial expressions or body sliders change.
   - Sleep at 0% CPU (skip vertex loops and `RecalculateNormals()`) when no indenters are within bounding distance and all vertex velocities are near zero.
+- **Timeline Compatibility (`TimelineCompat.cs`):**
+  - Use `[BepInDependency("com.joan6694.illusionplugins.timeline", BepInDependency.DependencyFlags.SoftDependency)]` and reflection (`Timeline.Timeline.AddInterpolableModelDynamic`) so the plugin runs cleanly even when Timeline is not installed.
+  - Guard initialization with `KKAPI.Studio.StudioAPI.InsideStudio`.
+  - Mark `SoftSwayController` dirty when Timeline scrubs or interpolates float tracks so bones and meshes update immediately.
+  - Implement rising-edge detection (`false` -> `true`) for boolean impulse triggers (`Breast Impulse`, `Butt Impulse`, `Cheek Impulse`) so each keyframe fires a single velocity spike rather than continuous force.
 - **Card & Scene Persistence (`SoftSwaySettings.cs`):**
   - Keep existing `ExtendedSave` card keys intact so previously saved character cards remain 100% compatible.
   - Default new features (`Touch / Dent`, `Face Wobble`, `Limb Jelly`) to **Off** so legacy character cards retain their original behavior unless explicitly enabled.

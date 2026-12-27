@@ -49,14 +49,27 @@ namespace SoftSway
         private static readonly BoneValues[] BreastBaseline = CreateBaseline(Region.Breast);
         private static readonly BoneValues[] ButtBaseline = CreateBaseline(Region.Butt);
 
-        /// <summary>Index of the bone in the region's list, or -1. Accepts left or right names.</summary>
+        private static readonly string[] BreastBonesRight = ToRight(BreastBones);
+        private static readonly string[] ButtBonesRight = ToRight(ButtBones);
+
+        private static string[] ToRight(string[] left)
+        {
+            var right = new string[left.Length];
+            for (int i = 0; i < left.Length; i++) right[i] = left[i].Replace("_L", "_R");
+            return right;
+        }
+
+        /// <summary>
+        /// Index of the bone in the region's list, or -1. Accepts left or right names.
+        /// Allocation-free: compares against precomputed left and right name tables.
+        /// </summary>
         public static int BoneIndex(Region region, string name)
         {
             if (string.IsNullOrEmpty(name)) return -1;
-            string key = name.Replace("_R", "_L");
-            string[] names = BoneNames(region);
-            for (int i = 0; i < names.Length; i++)
-                if (names[i] == key) return i;
+            string[] left = BoneNames(region);
+            string[] right = region == Region.Breast ? BreastBonesRight : ButtBonesRight;
+            for (int i = 0; i < left.Length; i++)
+                if (string.Equals(left[i], name) || string.Equals(right[i], name)) return i;
             return -1;
         }
 
@@ -70,16 +83,30 @@ namespace SoftSway
             return v <= 1f ? Mathf.Lerp(atMin, 1f, v) : Mathf.Lerp(1f, atMax, v - 1f);
         }
 
-        /// <summary>
-        /// Compute final values for one bone.
-        /// </summary>
-        /// <param name="bounceMultiplier">Clothing multiplier (1 when naked).</param>
-        /// <param name="size01">Breast size 0..1 (0.5 = average). Ignored unless SizeAware.</param>
+        /// <summary>Compute final values for one bone (allocates; for UI and tools).</summary>
         public static BoneValues Compute(Region region, int boneIndex, RegionSettings s,
             float bounceMultiplier, float size01)
         {
+            var result = new BoneValues();
+            ComputeInto(region, boneIndex, s, bounceMultiplier, size01, result);
+            return result;
+        }
+
+        /// <summary>
+        /// Same as <see cref="Compute"/> but writes into an existing object, so per-frame
+        /// callers allocate nothing.
+        /// </summary>
+        /// <param name="bounceMultiplier">Clothing multiplier (1 when naked).</param>
+        /// <param name="size01">Breast size 0..1 (0.5 = average). Ignored unless SizeAware.</param>
+        public static void ComputeInto(Region region, int boneIndex, RegionSettings s,
+            float bounceMultiplier, float size01, BoneValues result)
+        {
             if (s.Manual && boneIndex < s.Bones.Length)
-                return Sanitize(s.Bones[boneIndex].Clone());
+            {
+                result.CopyFrom(s.Bones[boneIndex]);
+                Sanitize(result);
+                return;
+            }
 
             BoneValues b = (region == Region.Breast ? BreastBaseline : ButtBaseline)[boneIndex];
             float bounce = Mathf.Clamp(s.Bounce * bounceMultiplier, 0f, RegionSettings.SliderMax);
@@ -106,17 +133,21 @@ namespace SoftSway
                 inert *= Mathf.Lerp(1.15f, 0.85f, size);
             }
 
-            return Sanitize(new BoneValues(b.Rotation, damping, elasticity, stiffness, inert));
+            result.Rotation = b.Rotation;
+            result.Damping = damping;
+            result.Elasticity = elasticity;
+            result.Stiffness = stiffness;
+            result.Inert = inert;
+            Sanitize(result);
         }
 
         /// <summary>Keep values in a range where DynamicBone stays stable (no endless vibration).</summary>
-        private static BoneValues Sanitize(BoneValues v)
+        private static void Sanitize(BoneValues v)
         {
             v.Damping = Mathf.Clamp(v.Damping, 0.01f, 1f);
             v.Elasticity = Mathf.Clamp(v.Elasticity, 0.005f, 1f);
             v.Stiffness = Mathf.Clamp01(v.Stiffness);
             v.Inert = Mathf.Clamp01(v.Inert);
-            return v;
         }
 
         public static Vector3 Gravity(RegionSettings s)

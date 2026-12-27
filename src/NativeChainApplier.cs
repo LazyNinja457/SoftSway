@@ -92,11 +92,17 @@ namespace SoftSway
             ButtApplied = false;
         }
 
-        private void TakeSnapshot(DynamicBone_Ver02 target)
+        private Snapshot TakeSnapshot(DynamicBone_Ver02 target)
         {
             int id = target.GetInstanceID();
-            if (!_snapshots.ContainsKey(id))
-                _snapshots[id] = new Snapshot(target, GetParticles(target));
+            Snapshot snap;
+            if (!_snapshots.TryGetValue(id, out snap))
+            {
+                // One-time per chain: everything allocated here is reused by later applies.
+                snap = new Snapshot(target, GetParticles(target));
+                _snapshots[id] = snap;
+            }
+            return snap;
         }
 
         private void Restore(DynamicBone_Ver02 target, bool reselectPattern)
@@ -135,14 +141,17 @@ namespace SoftSway
         {
             List<DynamicBone_Ver02.Particle> particles = target == null ? null : GetParticles(target);
             if (particles == null) return false;
-            TakeSnapshot(target);
+            Snapshot snap = TakeSnapshot(target);
 
             target.setGravity(0, gravity, true);
             for (int i = 0; i < particles.Count; i++)
             {
                 DynamicBone_Ver02.Particle p = particles[i];
                 if (p == null || p.refTrans == null) continue;
-                int idx = PhysicsMapper.BoneIndex(Region.Butt, p.refTrans.name);
+                // Bone lookup cached at snapshot time: Transform.name allocates a string per call.
+                int idx = i < snap.ButtBoneIndex.Length
+                    ? snap.ButtBoneIndex[i]
+                    : PhysicsMapper.BoneIndex(Region.Butt, p.refTrans.name);
                 if (idx < 0 || idx >= values.Length) continue;
                 BoneValues v = values[idx];
                 p.IsRotationCalc = v.Rotation;
@@ -181,9 +190,20 @@ namespace SoftSway
             private readonly List<BoneValues> _particlePtns = new List<BoneValues>();
             private readonly List<BoneValues> _particles = new List<BoneValues>();
 
+            /// <summary>Butt bone index for each particle (-1 = not a bone we drive).</summary>
+            public readonly int[] ButtBoneIndex;
+
             public Snapshot(DynamicBone_Ver02 target, List<DynamicBone_Ver02.Particle> particles)
             {
                 _gravity = target.Gravity;
+                ButtBoneIndex = new int[particles == null ? 0 : particles.Count];
+                for (int i = 0; i < ButtBoneIndex.Length; i++)
+                {
+                    DynamicBone_Ver02.Particle p = particles[i];
+                    ButtBoneIndex[i] = p == null || p.refTrans == null
+                        ? -1
+                        : PhysicsMapper.BoneIndex(Region.Butt, p.refTrans.name);
+                }
                 if (target.Patterns != null && target.Patterns.Count > 0)
                 {
                     DynamicBone_Ver02.BonePtn ptn = target.Patterns[0];

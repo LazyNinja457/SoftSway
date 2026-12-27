@@ -10,14 +10,14 @@ namespace SoftSway
         [HarmonyPrefix, HarmonyPatch(typeof(BustSoft), "ReCalc")]
         private static bool BustSoftReCalcPrefix(BustSoft __instance)
         {
-            SoftSwayler c = SoftSwayler.FindByBustSoft(__instance);
+            SoftSwayController c = SoftSwayController.FindByBustSoft(__instance);
             return c == null || !c.OwnsBreasts;
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(BustGravity), "ReCalc")]
         private static bool BustGravityReCalcPrefix(BustGravity __instance)
         {
-            SoftSwayler c = SoftSwayler.FindByBustGravity(__instance);
+            SoftSwayController c = SoftSwayController.FindByBustGravity(__instance);
             return c == null || !c.OwnsBreasts;
         }
     }

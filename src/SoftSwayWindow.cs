@@ -15,8 +15,8 @@ namespace SoftSway
 
         private Rect _rect = new Rect(40f, 120f, Width, 10f);
         private Region _tab = Region.Breast;
-        private SoftSwayler _selected;
-        private SoftSwayler _lastFollowed;
+        private SoftSwayController _selected;
+        private SoftSwayController _lastFollowed;
         private bool _showAdvanced;
         private int _advancedBone;
         private string _presetName = "";
@@ -112,7 +112,7 @@ namespace SoftSway
 
         private void DrawCharacterRow()
         {
-            List<SoftSwayler> all = SoftSwayler.All;
+            List<SoftSwayController> all = SoftSwayController.All;
             GUILayout.BeginHorizontal();
             GUI.enabled = all.Count > 1;
             if (GUILayout.Button("<", GUILayout.Width(26f))) Step(-1);
@@ -193,7 +193,7 @@ namespace SoftSway
             if (GUILayout.Button(new GUIContent("Copy " + part + " to everyone", "Copy this tab's settings to every other loaded character.")))
             {
                 int n = 0;
-                foreach (SoftSwayler c in SoftSwayler.All)
+                foreach (SoftSwayController c in SoftSwayController.All)
                 {
                     if (c == null || c == _selected) continue;
                     c.Settings.Get(region).CopyFrom(r);
@@ -324,7 +324,7 @@ namespace SoftSway
             if (GUILayout.Button(new GUIContent("Apply to everyone", "Copy both tabs to every loaded character and enable them.")))
             {
                 int n = 0;
-                foreach (SoftSwayler c in SoftSwayler.All)
+                foreach (SoftSwayController c in SoftSwayController.All)
                 {
                     if (c == null || c == _selected) continue;
                     if (c.IsMale && SoftSwayPlugin.MalesOffByDefault.Value) continue;
@@ -357,12 +357,12 @@ namespace SoftSway
 
         private void SyncSelection()
         {
-            List<SoftSwayler> all = SoftSwayler.All;
+            List<SoftSwayController> all = SoftSwayController.All;
             all.RemoveAll(c => c == null);
 
             if (SoftSwayPlugin.FollowSelection.Value)
             {
-                SoftSwayler followed = GetFollowTarget();
+                SoftSwayController followed = GetFollowTarget();
                 if (followed != null && followed != _lastFollowed) _selected = followed;
                 _lastFollowed = followed;
             }
@@ -370,19 +370,19 @@ namespace SoftSway
                 _selected = all.Count > 0 ? all[0] : null;
         }
 
-        private static SoftSwayler GetFollowTarget()
+        private static SoftSwayController GetFollowTarget()
         {
             try
             {
                 if (StudioAPI.InsideStudio)
                 {
-                    foreach (SoftSwayler c in StudioAPI.GetSelectedControllers<SoftSwayler>())
+                    foreach (SoftSwayController c in StudioAPI.GetSelectedControllers<SoftSwayController>())
                         return c;
                 }
                 else if (MakerAPI.InsideMaker)
                 {
                     ChaControl cha = MakerAPI.GetCharacterControl();
-                    if (cha != null) return cha.GetComponent<SoftSwayler>();
+                    if (cha != null) return cha.GetComponent<SoftSwayController>();
                 }
             }
             catch { }
@@ -391,7 +391,7 @@ namespace SoftSway
 
         private void Step(int dir)
         {
-            List<SoftSwayler> all = SoftSwayler.All;
+            List<SoftSwayController> all = SoftSwayController.All;
             if (all.Count == 0) return;
             int i = _selected == null ? 0 : all.IndexOf(_selected);
             _selected = all[((i + dir) % all.Count + all.Count) % all.Count];

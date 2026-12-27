@@ -47,13 +47,13 @@ namespace SoftSway
             UiScalePercent = Config.Bind("Interface", "Window scale (%)", 100,
                 new ConfigDescription("Size of the window.", new AcceptableValueRange<int>(75, 200)));
 
-            MasterSwitch.SettingChanged += (s, e) => SoftSwayler.MarkAllDirty();
+            MasterSwitch.SettingChanged += (s, e) => SoftSwayController.MarkAllDirty();
 
             CharacterSettings saved = Presets.ReadFile(Presets.DefaultFile);
             if (saved != null) DefaultSettings = saved;
 
             Harmony.CreateAndPatchAll(typeof(Hooks), GUID);
-            CharacterApi.RegisterExtraBehaviour<SoftSwayler>(GUID);
+            CharacterApi.RegisterExtraBehaviour<SoftSwayController>(GUID);
 
             _window = new SoftSwayWindow();
         }

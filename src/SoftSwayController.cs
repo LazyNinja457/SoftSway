@@ -9,15 +9,19 @@ namespace SoftSway
     public enum WearState { Naked = 0, Bra = 1, Top = 2, BraAndTop = 3 }
 
     /// <summary>One per character. Owns that character's settings and keeps the native chains in sync.</summary>
-    public sealed class SoftSwayler : CharaCustomFunctionController
+    public sealed class SoftSwayController : CharaCustomFunctionController
     {
         private const string DataKey = "settings";
 
-        internal static readonly List<SoftSwayler> All = new List<SoftSwayler>();
+        internal static readonly List<SoftSwayController> All = new List<SoftSwayController>();
 
         public CharacterSettings Settings = new CharacterSettings();
 
         private NativeChainApplier _applier;
+
+        // Created once per character so applying in LateUpdate allocates nothing.
+        private readonly BoneValues[] _breastBuffer = NewBuffer(Region.Breast);
+        private readonly BoneValues[] _buttBuffer = NewBuffer(Region.Butt);
         private bool _dirty = true;
         private bool _hadCardData;
         private bool _touched;
@@ -127,17 +131,20 @@ namespace SoftSway
             bool on = Settings.Enabled && SoftSwayPlugin.MasterSwitch.Value;
 
             if (on && Settings.Breast.Enabled)
-                _applier.ApplyBreast(ComputeBones(Region.Breast), PhysicsMapper.Gravity(Settings.Breast));
+                _applier.ApplyBreast(FillBones(Region.Breast, Settings.Breast, _breastBuffer), PhysicsMapper.Gravity(Settings.Breast));
             else
                 _applier.RestoreBreast();
 
             if (on && Settings.Butt.Enabled)
-                _applier.ApplyButt(ComputeBones(Region.Butt), PhysicsMapper.Gravity(Settings.Butt));
+                _applier.ApplyButt(FillBones(Region.Butt, Settings.Butt, _buttBuffer), PhysicsMapper.Gravity(Settings.Butt));
             else
                 _applier.RestoreButt();
         }
 
-        /// <summary>The exact values that are (or would be) sent to the game for a region right now.</summary>
+        /// <summary>
+        /// The exact values that are (or would be) sent to the game for a region right now.
+        /// Allocates a fresh array: for the UI only, never call it from Update/LateUpdate.
+        /// </summary>
         public BoneValues[] ComputeBones(Region region, bool ignoreManual = false)
         {
             RegionSettings s = Settings.Get(region);
@@ -146,6 +153,12 @@ namespace SoftSway
                 s = s.Clone(region);
                 s.Manual = false;
             }
+            return FillBones(region, s, NewBuffer(region));
+        }
+
+        /// <summary>Compute a region's values into an existing buffer (no allocation).</summary>
+        private BoneValues[] FillBones(Region region, RegionSettings s, BoneValues[] buffer)
+        {
             float mul = 1f;
             if (region == Region.Breast)
             {
@@ -153,11 +166,16 @@ namespace SoftSway
                 else if (CurrentWear == WearState.Top) mul = s.TopBounce;
                 else if (CurrentWear == WearState.BraAndTop) mul = Mathf.Min(s.BraBounce, s.TopBounce);
             }
-            int count = PhysicsMapper.BoneNames(region).Length;
-            var result = new BoneValues[count];
-            for (int i = 0; i < count; i++)
-                result[i] = PhysicsMapper.Compute(region, i, s, mul, CurrentSize);
-            return result;
+            for (int i = 0; i < buffer.Length; i++)
+                PhysicsMapper.ComputeInto(region, i, s, mul, CurrentSize, buffer[i]);
+            return buffer;
+        }
+
+        private static BoneValues[] NewBuffer(Region region)
+        {
+            var buffer = new BoneValues[PhysicsMapper.BoneNames(region).Length];
+            for (int i = 0; i < buffer.Length; i++) buffer[i] = new BoneValues();
+            return buffer;
         }
 
         private WearState DetectWear()
@@ -208,7 +226,7 @@ namespace SoftSway
             return result;
         }
 
-        internal static SoftSwayler FindByBustSoft(BustSoft soft)
+        internal static SoftSwayController FindByBustSoft(BustSoft soft)
         {
             for (int i = 0; i < All.Count; i++)
                 if (All[i] != null && All[i].ChaControl != null && ReferenceEquals(All[i].ChaControl.bustSoft, soft))
@@ -216,7 +234,7 @@ namespace SoftSway
             return null;
         }
 
-        internal static SoftSwayler FindByBustGravity(BustGravity gravity)
+        internal static SoftSwayController FindByBustGravity(BustGravity gravity)
         {
             for (int i = 0; i < All.Count; i++)
                 if (All[i] != null && All[i].ChaControl != null && ReferenceEquals(All[i].ChaControl.bustGravity, gravity))

@@ -808,7 +808,9 @@ namespace SoftSway
         // so a contact presses a smooth patch of skin this many vertex spacings wider than the collider.
         // (No subdivision: the vertex count never changes, so other plugins keep working.)
         private const float FootprintSpacings = 1.8f;
-        private const float ShadeBoost = 1.8f;    // exaggerates the dent's shading change so toon shading shows it
+        private const float ShadeBoost = 1.8f;
+        private const float MaxDentTorso = 0.10f;  // hard limit on any dent (x torso), whatever the sliders say
+        private const float SelfCapTorso = 0.03f;  // her own parts flatten each other at most this much    // exaggerates the dent's shading change so toon shading shows it
         private float _spacing;                   // average edge length, mesh units
         private const float BoxCapTorso = 0.12f;  // deepest dent into an item, x torso length (x depth)
         private const float BoxBandTorso = 0.06f; // width of the bulge spilling over an item's edge
@@ -956,14 +958,17 @@ namespace SoftSway
             }
 
             // ---- lock open boundary edges (edges used by exactly one triangle, after welding)
-            double edgeSum = 0; int edgeN = 0;
+            // Median edge length: some uncensor bodies carry a few huge triangles that would inflate an average.
+            var edgeLen = new float[_tris.Length];
             for (int t = 0; t + 2 < _tris.Length; t += 3)
             {
                 Vector3 e0 = _base[_tris[t]], e1 = _base[_tris[t + 1]], e2 = _base[_tris[t + 2]];
-                edgeSum += (e1 - e0).magnitude + (e2 - e1).magnitude + (e0 - e2).magnitude;
-                edgeN += 3;
+                edgeLen[t] = (e1 - e0).magnitude;
+                edgeLen[t + 1] = (e2 - e1).magnitude;
+                edgeLen[t + 2] = (e0 - e2).magnitude;
             }
-            _spacing = edgeN > 0 ? (float)(edgeSum / edgeN) : 0f;
+            System.Array.Sort(edgeLen);
+            _spacing = edgeLen.Length > 0 ? edgeLen[edgeLen.Length / 2] : 0f;
 
             var edges = new Dictionary<long, int>(_tris.Length);
             for (int t = 0; t + 2 < _tris.Length; t += 3)
@@ -1344,8 +1349,10 @@ namespace SoftSway
                 Vector3 centre = ClosestOnSegment(pa, pb, p);
                 Vector3 diff = p - centre;
                 float d2 = diff.sqrMagnitude;
-                float foot = r + _spacing * FootprintSpacings;           // radius of the pressed patch
-                float ring = Mathf.Max(r * (BulgeOuter - 1f), _spacing * 1.5f);
+                bool selfPart = part >= 0;
+                float sp = Mathf.Min(_spacing, torso * toMesh * 0.06f);  // never trust a weird mesh beyond 6% of torso
+                float foot = selfPart ? r : r + Mathf.Min(sp * FootprintSpacings, Mathf.Max(r * 1.5f, sp)); // pressed patch
+                float ring = selfPart ? 0f : Mathf.Max(r * (BulgeOuter - 1f), sp * 1.5f);
                 float outer = foot + ring;
                 if (d2 >= outer * outer) continue;
                 float dist = Mathf.Sqrt(d2);
@@ -1355,7 +1362,7 @@ namespace SoftSway
                 float above = -Vector3.Dot(diff, n);                     // collider axis height over the skin
                 float lateral = Mathf.Sqrt(Mathf.Max(0f, d2 - above * above));
                 float footPen = 0f;
-                if (above > -r && lateral < foot)
+                if (!selfPart && above > 0f && lateral < foot) // only skin facing the collider
                 {
                     float x = lateral / foot;
                     float fall = (1f - x * x);
@@ -1372,8 +1379,17 @@ namespace SoftSway
                         c.Pen[k] = penWorld;
                         c.HitPoint[k] = _meshToWorld[s1].MultiplyPoint3x4(p);
                     }
-                    float t = Mathf.Min(SoftPen(pen, r * SoftEdge), Mathf.Max(r * DentCap, _spacing * 0.8f)) * dentScale;
-                    if (t > dent)
+                    float t = Mathf.Min(SoftPen(pen, r * SoftEdge), Mathf.Max(r * DentCap, sp * 0.8f)) * dentScale;
+                    // Her own parts meet halfway and flatten against each other, gently.
+                    if (selfPart) t = Mathf.Min(pen * 0.5f, torso * toMesh * SelfCapTorso) * Mathf.Min(dentScale, 1.5f);
+                    t = Mathf.Min(t, torso * toMesh * MaxDentTorso);
+                    if (t > dent && selfPart)
+                    {
+                        dent = t;
+                        dentDir = -n;
+                        spread = Vector3.zero;
+                    }
+                    else if (t > dent)
                     {
                         dent = t;
                         // In front of the skin (a hand, a body pressing on it): dent straight in.
@@ -1387,10 +1403,10 @@ namespace SoftSway
                         spread = tl > 1e-6f ? tangent * (t * 0.35f * squish * front / tl) : Vector3.zero;
                     }
                 }
-                else if (squish > 0f)
+                else if (squish > 0f && !selfPart)
                 {
                     // bulge: a soft ring rises around a collider that is pressing in (sized by last frame)
-                    float pressed = Mathf.Min(c.PrevPen[k] * toMesh, Mathf.Max(r * DentCap, _spacing * 0.8f));
+                    float pressed = Mathf.Min(c.PrevPen[k] * toMesh, Mathf.Max(r * DentCap, sp * 0.8f));
                     if (pressed > 0f)
                     {
                         float u = Mathf.Clamp01((lateral - foot * 0.7f) / (outer - foot * 0.7f));
@@ -1420,7 +1436,7 @@ namespace SoftSway
                             c.BoxPen[b] = pen;
                             c.BoxHitPoint[b] = _meshToWorld[s1].MultiplyPoint3x4(p);
                         }
-                        float t = Mathf.Min(SoftPen(pen, band * 0.25f), cap) * dentScale * toMesh;
+                        float t = Mathf.Min(Mathf.Min(SoftPen(pen, band * 0.25f), cap) * dentScale, torso * MaxDentTorso) * toMesh;
                         if (t > dent)
                         {
                             dent = t;

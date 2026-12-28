@@ -752,6 +752,12 @@ namespace SoftSway
         private const float DentCap = 0.75f;      // deepest dent as a fraction of the collider radius (x depth)
         private const float BulgeOuter = 1.6f;    // bulge ring reaches this many radii from a capsule
         private const float SoftEdge = 0.25f;     // rounds the rim of a dent (fraction of radius)
+        // Koikatsu's body is low-poly (~2 cm between vertices on the breast) while a finger is ~1-2 cm wide,
+        // so a contact presses a smooth patch of skin this many vertex spacings wider than the collider.
+        // (No subdivision: the vertex count never changes, so other plugins keep working.)
+        private const float FootprintSpacings = 1.8f;
+        private const float ShadeBoost = 1.8f;    // exaggerates the dent's shading change so toon shading shows it
+        private float _spacing;                   // average edge length, mesh units
         private const float BoxCapTorso = 0.12f;  // deepest dent into an item, x torso length (x depth)
         private const float BoxBandTorso = 0.06f; // width of the bulge spilling over an item's edge
 
@@ -897,6 +903,15 @@ namespace SoftSway
             }
 
             // ---- lock open boundary edges (edges used by exactly one triangle, after welding)
+            double edgeSum = 0; int edgeN = 0;
+            for (int t = 0; t + 2 < _tris.Length; t += 3)
+            {
+                Vector3 e0 = _base[_tris[t]], e1 = _base[_tris[t + 1]], e2 = _base[_tris[t + 2]];
+                edgeSum += (e1 - e0).magnitude + (e2 - e1).magnitude + (e0 - e2).magnitude;
+                edgeN += 3;
+            }
+            _spacing = edgeN > 0 ? (float)(edgeSum / edgeN) : 0f;
+
             var edges = new Dictionary<long, int>(_tris.Length);
             for (int t = 0; t + 2 < _tris.Length; t += 3)
             {
@@ -1088,7 +1103,7 @@ namespace SoftSway
             int active = 0, activeBoxes = 0;
             for (int k = 0; k < c.Count && active < _active.Length; k++)
             {
-                float reach = c.R[k] * BulgeOuter;
+                float reach = c.R[k] * BulgeOuter + torso * 0.08f;
                 if (SegmentBoundsSqr(bounds, c.A[k], c.B[k]) < reach * reach) _active[active++] = k;
             }
             float band = torso * BoxBandTorso;
@@ -1214,7 +1229,7 @@ namespace SoftSway
                     _capA[row + a] = pa;
                     _capB[row + a] = pb;
                     _capR[row + a] = r;
-                    float reach = r * BulgeOuter + sr;
+                    float reach = r * BulgeOuter + _spacing * (FootprintSpacings + 1f) + sr;
                     if (SegmentPointSqr(pa, pb, sc) < reach * reach) _slotCaps[row + _slotCapCount[slot]++] = a;
                 }
 
@@ -1269,20 +1284,35 @@ namespace SoftSway
                 Vector3 centre = ClosestOnSegment(pa, pb, p);
                 Vector3 diff = p - centre;
                 float d2 = diff.sqrMagnitude;
-                float outer = r * BulgeOuter;
+                float foot = r + _spacing * FootprintSpacings;           // radius of the pressed patch
+                float ring = Mathf.Max(r * (BulgeOuter - 1f), _spacing * 1.5f);
+                float outer = foot + ring;
                 if (d2 >= outer * outer) continue;
                 float dist = Mathf.Sqrt(d2);
 
-                if (dist < r)
+                // Footprint: how far the collider dips below this vertex's tangent plane, faded out
+                // sideways, so neighbouring vertices sink too even when the collider sits between them.
+                float above = -Vector3.Dot(diff, n);                     // collider axis height over the skin
+                float lateral = Mathf.Sqrt(Mathf.Max(0f, d2 - above * above));
+                float footPen = 0f;
+                if (above > -r && lateral < foot)
                 {
-                    float pen = r - dist;                                   // how far inside the collider
+                    float x = lateral / foot;
+                    float fall = (1f - x * x);
+                    footPen = (r - above) * fall * fall;
+                }
+                float inside = dist < r ? r - dist : 0f;
+
+                if (inside > 0f || footPen > 0f)
+                {
+                    float pen = Mathf.Max(inside, footPen);                 // how far the skin must sink
                     float penWorld = pen / toMesh;
                     if (penWorld > c.Pen[k])
                     {
                         c.Pen[k] = penWorld;
                         c.HitPoint[k] = _meshToWorld[s1].MultiplyPoint3x4(p);
                     }
-                    float t = Mathf.Min(SoftPen(pen, r * SoftEdge), r * DentCap) * dentScale;
+                    float t = Mathf.Min(SoftPen(pen, r * SoftEdge), Mathf.Max(r * DentCap, _spacing * 0.8f)) * dentScale;
                     if (t > dent)
                     {
                         dent = t;
@@ -1300,10 +1330,10 @@ namespace SoftSway
                 else if (squish > 0f)
                 {
                     // bulge: a soft ring rises around a collider that is pressing in (sized by last frame)
-                    float pressed = Mathf.Min(c.PrevPen[k] * toMesh, r * DentCap);
+                    float pressed = Mathf.Min(c.PrevPen[k] * toMesh, Mathf.Max(r * DentCap, _spacing * 0.8f));
                     if (pressed > 0f)
                     {
-                        float u = (dist - r) / (outer - r);
+                        float u = Mathf.Clamp01((lateral - foot * 0.7f) / (outer - foot * 0.7f));
                         bulge += pressed * dentScale * squish * 0.5f * Mathf.Sin(u * Mathf.PI);
                     }
                 }
@@ -1454,7 +1484,7 @@ namespace SoftSway
             for (int i = 0; i < N; i++)
             {
                 int c = _weld[i];
-                Vector3 n = _baseN[i] + (_accN[c] - _restAccN[c]);
+                Vector3 n = _baseN[i] + (_accN[c] - _restAccN[c]) * ShadeBoost;
                 float m2 = n.sqrMagnitude;
                 _outN[i] = m2 > 1e-12f ? n / Mathf.Sqrt(m2) : _baseN[i];
             }

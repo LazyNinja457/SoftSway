@@ -216,16 +216,16 @@ namespace SoftSway
 
             GUILayout.Label(B("Touch / Dent"), _header);
             changed |= Toggle(ref f.TouchEnabled, " Hands press into the skin",
-                "Fingertips and palms of other characters push the skin in, and it springs back softly.");
+                "Fingers and items push the skin in, the flesh bulges around them, and fast hits send a wave across the skin.");
             GUI.enabled = _selected.Settings.Enabled && f.TouchEnabled;
             changed |= Toggle(ref f.TouchBodies, " Bodies collide too",
                 "Other characters' thighs, hips, belly, chest, breasts and arms press in, not only their hands.");
             if (StudioAPI.InsideStudio)
                 changed |= Toggle(ref f.TouchItems, " Studio items press in",
                     "Items you marked as colliders (below) flatten the skin when the body rests on or pushes into them.");
-            changed |= Slider("Dent depth", "How deep things press in. 1 = a bit stronger than real, 3 = extreme.", ref f.TouchDepth, 0f, 3f, 1f);
-            changed |= Slider("Squish", "Skin spreads away from a press and bulges up around it (and between grabbing fingers).", ref f.TouchSquish, 0f, 3f, 1f);
-            changed |= Slider("Spring back", "How fast the dent recovers. Low = slow and gooey, high = quick and firm.", ref f.TouchRecovery, 0f, 2f, 1f);
+            changed |= Slider("Dent depth", "Deepest a dent can go. 1 = 1.4 cm on a default-size body, 2.5 = the most (3.5 cm).", ref f.TouchDepth, 0f, 3f, 1f);
+            changed |= Slider("Squish", "Flesh squeezed up in a ring around fingers and items.", ref f.TouchSquish, 0f, 3f, 1f);
+            changed |= Slider("Spring back", "Spring firmness. Low = slow and gooey with long wobbles, high = quick and firm.", ref f.TouchRecovery, 0f, 2f, 1f);
             changed |= Toggle(ref f.TouchSelf, " Own hands too", "Her own fingers press into her own body (grabbing her breasts, hands on hips).");
             changed |= Toggle(ref f.TouchSelfBody, " Own body presses itself",
                 "Her arms squeeze her breasts, breasts press together, thighs press together, calves press into thighs and butt when kneeling.");
@@ -249,7 +249,7 @@ namespace SoftSway
 
             GUILayout.Label(B("Impact Ripple"), _header);
             changed |= Toggle(ref f.RippleEnabled, " Hits send a wobble through the body",
-                "A fast touch or body hit shakes the belly, butt, thighs and breasts around the contact. Works with Touch / Dent.");
+                "A fast hit kicks the breast and butt bones and the soft parts around it. The wave across the skin is part of Touch / Dent; this also scales it.");
             GUI.enabled = _selected.Settings.Enabled && f.RippleEnabled;
             changed |= Slider("Amount", "Size of the ripple.", ref f.RippleAmount, 0f, 3f, 1f);
             GUI.enabled = _selected.Settings.Enabled;

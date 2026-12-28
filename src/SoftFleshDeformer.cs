@@ -22,6 +22,7 @@ namespace SoftSway
     {
         internal const int MaxColliders = 192; // capsules in the whole scene considered per frame
         internal const int MaxActive = 64;     // capsules inside one mesh's bounds
+        internal const float SlapGain = 3f;
         internal const int MaxBoxes = StudioColliders.MaxBoxes;
 
         // ---- spring groups (weights come from the game's own skin weights for these bones)
@@ -60,7 +61,11 @@ namespace SoftSway
         private static readonly string[] Fingers = { "thumb", "index", "middle", "ring", "little" };
         private static readonly string[] HandA, HandB;
         private static readonly float[] HandT, HandR;
-        private const float FingerR = 0.026f, TipR = 0.028f, PalmR = 0.05f; // x torso length
+        // Contact radius of a finger (x torso): 0.05 torso = 1.5 cm on a default-size character, 1.5x the real
+        // finger. SoftFlesh uses the real 1 cm because it subdivides the mesh; we never change the mesh, and on
+        // the game's mesh (about 1-2 cm between vertices) 1.5 cm still catches fingers posed up to ~3 cm deep.
+        internal const float FingerR = 0.0503f;
+        internal const int HandsPerSide = 10;  // per finger: base->middle joint (proximal), middle->tip
 
         static SoftFleshDeformer()
         {
@@ -70,11 +75,9 @@ namespace SoftSway
                 foreach (string f in Fingers)
                 {
                     a.Add("cf_j_" + f + "01" + side); b.Add("cf_j_" + f + "02" + side); t.Add(1f); r.Add(FingerR);
-                    a.Add("cf_j_" + f + "02" + side); b.Add("cf_j_" + f + "03" + side); t.Add(1f); r.Add(FingerR);
-                    a.Add("cf_j_" + f + "03" + side); b.Add(null); t.Add(0f); r.Add(TipR);
+                    // past the last joint by 70% of the segment: covers the fingertip
+                    a.Add("cf_j_" + f + "02" + side); b.Add("cf_j_" + f + "03" + side); t.Add(1.7f); r.Add(FingerR);
                 }
-                a.Add("cf_j_hand" + side); b.Add("cf_j_middle01" + side); t.Add(1f); r.Add(PalmR);      // palm, wrist to knuckles
-                a.Add("cf_j_index01" + side); b.Add("cf_j_little01" + side); t.Add(1f); r.Add(PalmR * 0.8f); // across the knuckles
             }
             HandA = a.ToArray(); HandB = b.ToArray(); HandT = t.ToArray(); HandR = r.ToArray();
         }
@@ -89,8 +92,7 @@ namespace SoftSway
             0.06f, 0.06f, 0.048f, 0.048f, 0.05f };
         private const int DanCollider = 15;
         internal const int KeyStride = 128, BodyKeyOffset = 64;
-        internal static int PalmIndexL { get { return 15; } }                 // hand collider index of each palm
-        internal static int PalmIndexR { get { return 15 + 17; } }
+        internal const int MiddleTipL = 5, MiddleTipR = HandsPerSide + 5;  // middle finger, middle->tip (Diagnose)
         internal const int PressKeyBase = 100000, InsertKeyBase = 200000; // Studio item capsules
         internal const float CreaseDepthTorso = 0.012f; // Butt crease 1.0 = fold pulled in by 1.2% of torso (~5 mm) // collider key = owner * stride + index
 
@@ -398,9 +400,11 @@ namespace SoftSway
             bool wake = _wake;
             _wake = false;
             float dentScale = touch ? Mathf.Max(s.TouchDepth, testing ? 1f : 0f) : 0f;
-            if (_body != null) _body.Tick(_springs, _c, dentScale, s.TouchSquish, s.TouchRecovery, scale, dt, wake,
+            // Slaps: a fast hit sends a wave across the skin. Always on with Touch; Impact Ripple scales it.
+            float slap = SlapGain * (ripple ? s.RippleAmount : 1f);
+            if (_body != null) _body.Tick(_springs, _c, dentScale, s.TouchSquish, s.TouchRecovery, slap, scale, dt, wake,
                                           s.CreaseAmount * scale * CreaseDepthTorso);
-            if (_face != null) _face.Tick(_springs, _c, dentScale, s.TouchSquish, s.TouchRecovery, scale, dt, wake);
+            if (_face != null) _face.Tick(_springs, _c, dentScale, s.TouchSquish, s.TouchRecovery, slap, scale, dt, wake);
 
             if (ripple) Ripple(self, s, scale, limbs, face);
             _c.Commit();
@@ -688,6 +692,13 @@ namespace SoftSway
             return IsHand(k) || (key >= SoftFleshDeformer.PressKeyBase && key < SoftFleshDeformer.InsertKeyBase);
         }
 
+        /// <summary>Base segment of a finger: never pushes deeper than its own radius.</summary>
+        public bool IsProx(int k)
+        {
+            int key = Key[k];
+            return IsHand(k) && key != 99999 && (key % SoftFleshDeformer.KeyStride) % 2 == 0;
+        }
+
         public void Add(Vector3 a, Vector3 b, float r, int key, bool self, int part = -1)
         {
             if (Count >= Max) return;
@@ -919,11 +930,34 @@ namespace SoftSway
         private readonly Vector3[] _groupOff = new Vector3[SoftFleshDeformer.SpringCount];
         private readonly bool[] _groupLive = new bool[SoftFleshDeformer.SpringCount];
 
-        private Vector3[] _dent, _dentVel;   // per-vertex dent displacement (mesh space) and its velocity
-        // A finger that has caught this skin keeps holding it down however deep it sinks, until it slides off
-        // sideways. Without this a posed grab (fingers buried in the breast) lets the skin pop back up.
-        private bool[] _engaged;
-        private bool _handHit;               // set by ContactTarget: a hand pressed this vertex
+        // ---- soft flesh: one number per welded vertex, how far the skin is pushed in along its normal
+        // (world units, + = in). The contact rule gives a target; a spring with a wave term between
+        // neighbouring vertices follows it, so a press spreads softly and a slap ripples across the skin.
+        private float[] _sd, _sv, _st;       // displacement, velocity, target
+        private bool[] _eng;                 // pressed last frame: keeps holding however deep the finger sinks
+        private byte[] _hold;                // frames held (a steady grip stops wobbling)
+        private float[] _soft;               // 0..1 softened by a recent slap (wobbles more)
+        private float[] _vtm;                // mesh units per world unit at this vertex
+        private float[] _edge;               // average edge length at this vertex (mesh units)
+        private int[] _adjStart, _adjList;   // welded neighbours
+        private int[] _sim, _simStamp;       // vertices simulated this frame
+        private int _simCount, _stamp;
+        private float[] _sdP, _svP, _tavg, _rd, _rdB;
+        private Vector3[] _pushT, _pushB;    // Insert items: skin pushed aside (mesh units), smoothed
+        private Vector3[] _dentOut;          // final dent this frame (mesh units)
+        private readonly Vector3[] _impP = new Vector3[4];  // recent slaps (mesh space) soften the skin around them
+        private readonly float[] _impS = new float[4];
+        private float _lastMaxDepth;
+
+        // SoftFlesh-style constants (world units at a default-size character; scaled by torso / 0.298)
+        // (SoftFlesh's own defaults; only the finger is wider, because we never subdivide the mesh)
+        private const float RefTorso = 0.298f, BaseDepth = 0.014f, DepthCap = 0.035f;
+        private const float Stiffness = 670f, Damping = 18f, WaveSpeed = 0.93f, Viscosity = 0.47f, Wave = 1f;
+        private const float BulgeBase = 0.3f, SlapSoften = 1f;
+        private const int SmoothPairs = 8;
+        // A slap may kick the skin at most this many Dent depths per second. SoftFlesh does without: its
+        // subdivided mesh damps the wave; on the game's coarse mesh an uncapped slap shakes half the body.
+        internal static float SlapCapDepths = 8f;
         private Vector3[] _disp;
         private int _liveDents;
         private bool _normalsDirty;
@@ -933,6 +967,7 @@ namespace SoftSway
         // per (slot, active collider) in mesh space
         private Vector3[] _capA, _capB;
         private float[] _capR, _toMesh;
+        private Vector3[] _capV, _boxV; // collider velocity per slot, mesh units / s
         private int[] _slotCaps;     // culled list per slot
         private int[] _slotCapCount;
         private Matrix4x4[] _meshToWorld; // per slot
@@ -1260,6 +1295,8 @@ namespace SoftSway
             _capA = new Vector3[ca];
             _capB = new Vector3[ca];
             _capR = new float[ca];
+            _capV = new Vector3[ca];
+            _boxV = new Vector3[cb];
             _toMesh = new float[sc];
             _slotCaps = new int[ca];
             _slotCapCount = new int[sc];
@@ -1273,9 +1310,12 @@ namespace SoftSway
             if (r.name == SoftFleshDeformer.BodyMeshName)
                 BuildCrease(src, new[] { SoftFleshDeformer.SpringButtL, SoftFleshDeformer.SpringButtR });
             _rest = (Vector3[])_base.Clone();
-            _dent = new Vector3[N];
-            _dentVel = new Vector3[N];
-            _engaged = new bool[N];
+            _sd = new float[N]; _sv = new float[N]; _st = new float[N];
+            _eng = new bool[N]; _hold = new byte[N]; _soft = new float[N]; _vtm = new float[N];
+            _sim = new int[N]; _simStamp = new int[N];
+            _sdP = new float[N]; _svP = new float[N]; _tavg = new float[N]; _rd = new float[N]; _rdB = new float[N];
+            _pushT = new Vector3[N]; _pushB = new Vector3[N]; _dentOut = new Vector3[N];
+            BuildAdjacency();
             _disp = new Vector3[N];
             _accN = new Vector3[N];
             _restAccN = new Vector3[N];
@@ -1297,6 +1337,7 @@ namespace SoftSway
             _clone.name = src.name + " (SoftSway)";
             _clone.MarkDynamic();
             r.sharedMesh = _clone;
+            MeshPerWorld(); // computed (and allocated) once here, never in the frame loop
         }
 
         public void Dispose()
@@ -1308,7 +1349,7 @@ namespace SoftSway
             Deformed = false;
         }
 
-        public void Tick(FleshSpring[] springs, Contacts c, float dentScale, float squish, float recovery,
+        public void Tick(FleshSpring[] springs, Contacts c, float dentScale, float squish, float recovery, float slap,
                          float torso, float dt, bool wake, float creaseWorld = 0f)
         {
             if (!Valid) return;
@@ -1333,7 +1374,7 @@ namespace SoftSway
             int active = 0, activeBoxes = 0;
             for (int k = 0; k < c.Count && active < _active.Length; k++)
             {
-                float reach = c.R[k] * BulgeOuter + torso * 0.08f;
+                float reach = c.R[k] * 4f + torso * 0.08f;   // slaps reach 4 radii
                 if (SegmentBoundsSqr(bounds, c.A[k], c.B[k]) < reach * reach) _active[active++] = k;
             }
             float band = torso * BoxBandTorso;
@@ -1355,57 +1396,23 @@ namespace SoftSway
                 return;
             }
 
-            bool contacts = active > 0 || activeBoxes > 0;
-            if (contacts) PrepareContacts(c, active, activeBoxes, band);
+            float kScale = torso / RefTorso;
+            float maxDepth = Mathf.Min(BaseDepth * dentScale, DepthCap) * kScale;
+            bool contacts = (active > 0 || activeBoxes > 0) && maxDepth > 0f;
+            if (maxDepth <= 0f) maxDepth = BaseDepth * 0.25f * kScale; // still settle what is moving
+            _lastMaxDepth = maxDepth;
+            PrepareContacts(c, contacts ? active : 0, contacts ? activeBoxes : 0, band, maxDepth);
 
-            float f = 0.8f + 3.2f * recovery;  // dent recovery frequency, Hz
-            float w = 2f * Mathf.PI * f;
-            float kRec = w * w, cRec = 2f * 0.45f * w;
+            int live, pressed;
+            float maxDent;
+            Solve(c, contacts, maxDepth, squish, recovery, slap, kScale, torso, dt, out live, out pressed, out maxDent);
 
-            int live = 0, pressed = 0;
-            float maxDent = 0f;
             for (int k = 0; k < _canonCount; k++)
             {
                 int v = _canon[k];
                 float lockW = _lock[v];
                 if (lockW <= 0f) { _disp[v] = Vector3.zero; continue; }  // locked seams: crease is zero there too
-
-                Vector3 x = _dent[v], vel = _dentVel[v];
-                if (contacts || x.sqrMagnitude > 0f || vel.sqrMagnitude > 0f)
-                {
-                    _handHit = false;
-                    Vector3 target = contacts ? ContactTarget(v, c, dentScale, squish, torso, band) * lockW : Vector3.zero;
-                    _engaged[v] = _handHit;
-
-                    if (target.sqrMagnitude >= x.sqrMagnitude && target.sqrMagnitude > 0f)
-                    {
-                        x = target;   // pressing: the skin never lets a collider pass through
-                        vel = Vector3.zero;
-                    }
-                    else if (dt > 0f)
-                    {
-                        vel += ((target - x) * kRec - vel * cRec) * dt;
-                        x += vel * dt;
-                    }
-
-                    if (target.sqrMagnitude == 0f && x.sqrMagnitude < 1e-12f && vel.sqrMagnitude < 1e-10f)
-                    {
-                        x = Vector3.zero;
-                        vel = Vector3.zero;
-                    }
-                    else live++;
-                    if (target.sqrMagnitude > 0f)
-                    {
-                        pressed++;
-                        float m = x.magnitude;
-                        if (m > maxDent) maxDent = m;
-                    }
-
-                    _dent[v] = x;
-                    _dentVel[v] = vel;
-                }
-
-                Vector3 d = x;
+                Vector3 d = _simStamp[v] == _stamp ? _dentOut[v] : Vector3.zero;
                 int g = _group[v];
                 if (g >= 0 && _groupLive[g]) d += _groupOff[g] * (_groupW[v] * lockW);
                 _disp[v] = d + CreaseAt(v);
@@ -1510,18 +1517,18 @@ namespace SoftSway
                 if (bi < 0) continue;
                 float gap = Mathf.Sqrt(best) - c.R[k]; // < 0: the collider is inside the drawn skin
                 int hi = key % SoftFleshDeformer.KeyStride;
-                bool palm = c.IsHand(k) && key != 99999 && (hi == SoftFleshDeformer.PalmIndexL || hi == SoftFleshDeformer.PalmIndexR);
-                if (gap > torso * 0.1f && !palm) continue; // far away: not interesting (palms always listed)
+                bool palm = c.IsHand(k) && key != 99999 && (hi == SoftFleshDeformer.MiddleTipL || hi == SoftFleshDeformer.MiddleTipR);
+                if (gap > torso * 0.1f && !palm) continue; // far away: not interesting (middle fingers always listed)
                 string bone = _dom[bi] < _bones.Length && _bones[_dom[bi]] != null ? _bones[_dom[bi]].name : "?";
                 sb.Append("  ").Append(kind).Append(" #").Append(key % SoftFleshDeformer.KeyStride).Append(" r ")
                   .Append((c.R[k] / torso * 100f).ToString("0.0")).Append("%  gap to skin ")
                   .Append((gap / torso * 100f).ToString("0.0")).Append("%  nearest vertex on ").Append(bone);
                 if (prepared)
                 {
-                    Vector3 t = ContactTarget(bi, c, dentScale, squish, torso, band);
-                    int sl = _dom[bi] < _boneSlot.Length ? _boneSlot[_dom[bi]] : -1;
-                    float tm = sl >= 0 && _toMesh[sl] > 0f ? _toMesh[sl] : mpw;
-                    sb.Append("  dent there ").Append((t.magnitude / tm / torso * 100f).ToString("0.00")).Append('%');
+                    float imp; Vector3 push;
+                    float t = PressTarget(bi, c, _lastMaxDepth, 0f, 0f, torso, out imp, out push);
+                    sb.Append("  dent there ").Append((t / torso * 100f).ToString("0.00")).Append('%')
+                      .Append(" (held now ").Append((_st[bi] / torso * 100f).ToString("0.00")).Append("%)");
                     if (c.Self[k] && _handSkin[bi]) sb.Append(" (own hand skin: skipped)");
                     if (_lock[bi] <= 0f) sb.Append(" (seam: locked)");
                 }
@@ -1531,7 +1538,7 @@ namespace SoftSway
             return sb.ToString();
         }
 
-        private void PrepareContacts(Contacts c, int active, int activeBoxes, float band)
+        private void PrepareContacts(Contacts c, int active, int activeBoxes, float band, float maxDepth)
         {
             _preparedFrame = Time.frameCount;
             RefreshRestIfBlendChanged();
@@ -1564,7 +1571,8 @@ namespace SoftSway
                     _capA[row + a] = pa;
                     _capB[row + a] = pb;
                     _capR[row + a] = r;
-                    float reach = r * BulgeOuter + _spacing * (FootprintSpacings + 1f) + sr;
+                    _capV[row + a] = m.MultiplyVector(c.Vel[k]);
+                    float reach = r * 4f + (maxDepth * toMesh) + _spacing + sr;
                     if (SegmentPointSqr(pa, pb, sc) < reach * reach) _slotCaps[row + _slotCapCount[slot]++] = a;
                 }
 
@@ -1576,6 +1584,7 @@ namespace SoftSway
                     Matrix4x4 bm = StudioColliders.BoxWorldToLocal[b] * meshToWorld; // mesh -> box (world units)
                     _boxM[brow + a] = bm;
                     _boxInv[brow + a] = bm.inverse;
+                    _boxV[brow + a] = m.MultiplyVector(c.BoxVel[b]);
                     float reach = sr / toMesh + band;
                     if (BoxSigned(bm.MultiplyPoint3x4(sc), StudioColliders.BoxHalf[b]) < reach)
                         _slotBoxes[brow + _slotBoxCount[slot]++] = a;
@@ -1583,166 +1592,458 @@ namespace SoftSway
             }
         }
 
-        /// <summary>Where this vertex wants to be pushed by everything touching it (mesh space).</summary>
-        private Vector3 ContactTarget(int v, Contacts c, float dentScale, float squish, float torso, float band)
+        /// <summary>Welded neighbour lists and the average edge length at every vertex (once per clone).</summary>
+        private void BuildAdjacency()
         {
+            var nb = new HashSet<int>[N];
+            for (int t = 0; t + 2 < _tris.Length; t += 3)
+                for (int e = 0; e < 3; e++)
+                {
+                    int x = _weld[_tris[t + e]], y = _weld[_tris[t + (e + 1) % 3]];
+                    if (x == y) continue;
+                    if (nb[x] == null) nb[x] = new HashSet<int>();
+                    if (nb[y] == null) nb[y] = new HashSet<int>();
+                    nb[x].Add(y);
+                    nb[y].Add(x);
+                }
+            _adjStart = new int[N + 1];
+            int total = 0;
+            for (int i = 0; i < N; i++) { _adjStart[i] = total; total += nb[i] == null ? 0 : nb[i].Count; }
+            _adjStart[N] = total;
+            _adjList = new int[total];
+            _edge = new float[N];
+            for (int i = 0; i < N; i++)
+            {
+                if (nb[i] == null) continue;
+                int o = _adjStart[i];
+                float sum = 0f;
+                foreach (int j in nb[i]) { _adjList[o++] = j; sum += (_base[j] - _base[i]).magnitude; }
+                _edge[i] = sum / nb[i].Count;
+            }
+        }
+
+        /// <summary>
+        /// How far the skin at this vertex should be pushed in (world units, + = in; negative = bulge out),
+        /// from every finger, item and body touching it. Same rule for all of them: the vertex sinks until it
+        /// sits on the collider's surface, never deeper than the Dent depth.
+        /// </summary>
+        private float PressTarget(int v, Contacts c, float maxDepth, float bulgeAmt, float slap, float torso,
+                                  out float imp, out Vector3 push)
+        {
+            imp = 0f;
+            push = Vector3.zero;
             const int MA = SoftFleshDeformer.MaxActive, MB = SoftFleshDeformer.MaxBoxes;
             int s1 = _dom[v] < _boneSlot.Length ? _boneSlot[_dom[v]] : -1;
-            if (s1 < 0) return Vector3.zero;
+            if (s1 < 0) return 0f;
             int s2 = _dom2[v] >= 0 && _dom2[v] < _boneSlot.Length ? _boneSlot[_dom2[v]] : -1;
             float w1 = _domW[v], w2 = 1f - w1;
             int row1 = s1 * MA, row2 = s2 * MA;
+            float tm = _vtm[v];
+            if (tm <= 0f) return 0f;
+            float inv = 1f / tm;
             Vector3 p = _rest[v];
             Vector3 n = _weldN[v];
-            float toMesh = _toMesh[s1];
+            bool arm = _handSkin[v];
+            float k = torso / RefTorso;
+            float margin = 0.0015f * k, vSlap = 0.5f * k;
+            float e = _edge[v] * inv;                       // vertex spacing here, world units
 
-            float dent = 0f, bulge = 0f;
-            Vector3 spread = Vector3.zero, dentDir = -n;
+            float press4 = 0f, bulge4 = 0f, gap = float.MaxValue, pushBest = 0f;
 
-            // ---- capsules (hands, bodies, Studio spheres/capsules)
             int count = _slotCapCount[s1];
             for (int j = 0; j < count; j++)
             {
                 int a = _slotCaps[row1 + j];
-                Vector3 pa = _capA[row1 + a], pb = _capB[row1 + a];
+                Vector3 pa = _capA[row1 + a], pb = _capB[row1 + a], vel = _capV[row1 + a];
                 float r = _capR[row1 + a];
                 if (s2 >= 0 && _capR[row2 + a] > 0f)
                 {
                     // Inverse of linear blend skinning, top two bones.
                     pa = pa * w1 + _capA[row2 + a] * w2;
                     pb = pb * w1 + _capB[row2 + a] * w2;
+                    vel = vel * w1 + _capV[row2 + a] * w2;
                     r = r * w1 + _capR[row2 + a] * w2;
                 }
                 if (r <= 0f) continue;
-                int k = _active[a];
-                if (c.Self[k] && _handSkin[v]) continue; // own fingers must not crush their own skin
-                int part = c.Part[k];
+                int kk = _active[a];
+                if (c.Self[kk] && arm) continue;               // her fingers never press her own hand and arm
+                int part = c.Part[kk];
                 if (part >= 0 && (_region[v] < 0 || (SoftFleshDeformer.SelfMask[part] & (1 << _region[v])) == 0)) continue;
-                Vector3 centre = ClosestOnSegment(pa, pb, p);
-                Vector3 diff = p - centre;
-                float d2 = diff.sqrMagnitude;
+
+                Vector3 ab = pb - pa;
+                float l2 = ab.sqrMagnitude;
+                float t = l2 > 1e-12f ? Mathf.Clamp01(Vector3.Dot(p - pa, ab) / l2) : 0f;
+                Vector3 d = (p - (pa + ab * t)) * inv;          // collider axis -> vertex, world units
+                float R = r * inv;
+                float dd = d.sqrMagnitude;
+                int key = c.Key[kk];
+
+                if (key >= SoftFleshDeformer.InsertKeyBase)
+                {
+                    // Insert: the skin opens around the item, pushed straight away from its axis.
+                    float dist = Mathf.Sqrt(dd);
+                    if (dist < 1e-5f * k) continue;
+                    float x = dist / R, f;
+                    if (x <= 2f) f = 1f;
+                    else if (x < 3.5f) { float u = 1f - (x - 2f) / 1.5f; f = u * u * (3f - 2f * u); }
+                    else continue;
+                    float amt = Mathf.Min((Mathf.Sqrt(dd + R * R) - dist) * f, R * 1.2f);
+                    if (amt > pushBest) { pushBest = amt; push = d * (amt / dist * tm); }
+                    if (amt > c.Pen[kk]) { c.Pen[kk] = amt; c.HitPoint[kk] = _meshToWorld[s1].MultiplyPoint3x4(p); }
+                    continue;
+                }
+
+                float h = Vector3.Dot(d, n);                    // < 0: the axis is outside the skin
+                if (h <= -R || h >= R + maxDepth) continue;     // not touching / far too deep
+                float lat = Mathf.Sqrt(Mathf.Max(0f, dd - h * h));
+                float gp = Mathf.Sqrt(dd) - R;
+                if (gp < gap) gap = gp;
                 bool selfPart = part >= 0;
-                bool hand = c.IsHand(k);
-                bool presser = c.IsPresser(k);
-                float sp = Mathf.Min(_spacing, torso * toMesh * 0.06f);  // never trust a weird mesh beyond 6% of torso
-                float foot = selfPart ? r : r + Mathf.Min(sp * FootprintSpacings, Mathf.Max(r * 1.5f, sp)); // pressed patch
-                float ring = selfPart ? 0f : Mathf.Max(r * (BulgeOuter - 1f), sp * 1.5f);
-                float outer = foot + ring;
-                if (d2 >= outer * outer) continue;
-                float dist = Mathf.Sqrt(d2);
+                float cap = selfPart ? Mathf.Min(maxDepth, torso * SelfCapTorso)
+                                     : (c.IsProx(kk) && R < maxDepth ? R : maxDepth);
 
-                // Footprint: how far the collider dips below this vertex's tangent plane, faded out
-                // sideways, so neighbouring vertices sink too even when the collider sits between them.
-                float above = -Vector3.Dot(diff, n);                     // collider axis height over the skin
-                float lateral = Mathf.Sqrt(Mathf.Max(0f, d2 - above * above));
-                float footPen = 0f;
-                // Only skin facing the collider. A finger that has sunk into the skin (posed into the breast)
-                // pushes the skin under it down too, but only close to the finger, never on the far side.
-                // above < 0: the finger's centre line is below this skin. Catch it when the finger is still
-                // shallow; once caught (engaged) keep holding it down to the deepest a dent can go.
-                bool handOk = presser && (above > -r * 1.2f || (_engaged[v] && above > -(r + torso * toMesh * MaxDentTorso * 1.5f)));
-                if (!selfPart && lateral < foot && (above > 0f || handOk))
+                float slapR = Mathf.Min(R * 4f, R * 2f + 0.03f * k);  // a big item slaps its footprint, not half the body
+                if (!selfPart && !arm && slap > 0f && lat < slapR)
                 {
-                    float x = lateral / foot;
-                    float fall = (1f - x * x);
-                    footPen = (r - above) * fall * fall;
-                }
-                float inside = dist < r ? r - dist : 0f;
-
-                if (inside > 0f || footPen > 0f)
-                {
-                    if (presser && footPen > 0f) _handHit = true;
-                    float pen = Mathf.Max(inside, footPen);                 // how far the skin must sink
-                    float penWorld = pen / toMesh;
-                    if (penWorld > c.Pen[k])
+                    float vn = -Vector3.Dot(vel, n) * inv;      // speed into the skin
+                    if (vn > vSlap)
                     {
-                        c.Pen[k] = penWorld;
-                        c.HitPoint[k] = _meshToWorld[s1].MultiplyPoint3x4(p);
-                    }
-                    float cap = hand ? Mathf.Max(r * 1.5f, sp) : Mathf.Max(r * DentCap, sp * 0.8f);
-                    float t = Mathf.Min(SoftPen(pen, r * SoftEdge), cap) * dentScale;
-                    // Her own parts meet halfway and flatten against each other, gently.
-                    if (selfPart) t = Mathf.Min(pen * 0.5f, torso * toMesh * SelfCapTorso) * Mathf.Min(dentScale, 1.5f);
-                    t = Mathf.Min(t, torso * toMesh * MaxDentTorso);
-                    if (t > dent && selfPart)
-                    {
-                        dent = t;
-                        dentDir = -n;
-                        spread = Vector3.zero;
-                    }
-                    else if (t > dent)
-                    {
-                        dent = t;
-                        // In front of the skin (a hand, a body pressing on it): dent straight in.
-                        // Inside the body (something pushed in): move the skin out of its way instead.
-                        float front = presser ? 1f : Mathf.Clamp01(Vector3.Dot(centre - p, n) / r * 2f + 0.5f); // pressers dent straight in
-                        Vector3 away = dist > 1e-6f ? diff / dist : n;
-                        dentDir = Normalized(-n * front + away * (1f - front), -n);
-                        // squish: skin slides away from the contact centre across the surface
-                        Vector3 tangent = diff - n * Vector3.Dot(diff, n);
-                        float tl = tangent.magnitude;
-                        spread = tl > 1e-6f ? tangent * (t * 0.35f * squish * front / tl) : Vector3.zero;
+                        float f = 1f - lat / slapR;
+                        float sl = slap * (vn - vSlap) * f * f;
+                        if (sl > imp) imp = sl;
                     }
                 }
-                else if (squish > 0f && !selfPart)
+
+                // Low-poly correction: between vertices a flat triangle cuts through the sphere, so widen it
+                // by the sagitta of one edge (capped) and take the same amount back off the depth.
+                float sag = e > 0f ? Mathf.Min(e * e / (8f * R), R * 0.35f) : 0f;
+                float R2 = R + sag;
+                if (lat < R2)
                 {
-                    // bulge: a soft ring rises around a collider that is pressing in (sized by last frame)
-                    float pressed = Mathf.Min(c.PrevPen[k] * toMesh, hand ? Mathf.Max(r * 1.5f, sp) : Mathf.Max(r * DentCap, sp * 0.8f));
-                    if (pressed > 0f)
+                    // A finger already holding this skin keeps it down however deep it sinks.
+                    if (_eng[v] || h < R2)
                     {
-                        float u = Mathf.Clamp01((lateral - foot * 0.7f) / (outer - foot * 0.7f));
-                        bulge += pressed * dentScale * squish * 0.5f * Mathf.Sin(u * Mathf.PI);
+                        float pen = h + Mathf.Sqrt(R2 * R2 - lat * lat) - sag - margin;
+                        if (pen > 0f)
+                        {
+                            if (pen > cap) pen = cap;
+                            float q = pen * pen;
+                            press4 += q * q;
+                            if (pen > c.Pen[kk]) { c.Pen[kk] = pen; c.HitPoint[kk] = _meshToWorld[s1].MultiplyPoint3x4(p); }
+                        }
+                    }
+                }
+                else if (lat < R * 1.5f && !selfPart)
+                {
+                    float prev = c.PrevPen[kk];
+                    if (prev > 0f)
+                    {
+                        float x = (lat - R) / (0.5f * R);
+                        if (h > 0f)
+                        {
+                            float f = 1f - x;                    // the rim follows a buried finger down softly
+                            float rim = Mathf.Min(h * f * f, cap);
+                            float q = rim * rim;
+                            press4 += q * q;
+                        }
+                        if (bulgeAmt > 0f)
+                        {
+                            float sn = Mathf.Sin(x * Mathf.PI);   // flesh squeezed up around the finger
+                            float b = prev * bulgeAmt * sn * sn;
+                            float q = b * b;
+                            bulge4 += q * q;
+                        }
                     }
                 }
             }
 
-            // ---- Studio boxes
+            // ---- Studio boxes (beds, floors)
             int boxes = _slotBoxCount[s1];
             if (boxes > 0)
             {
                 int brow1 = s1 * MB, brow2 = s2 * MB;
-                float cap = torso * BoxCapTorso;
+                float band = torso * BoxBandTorso;
                 for (int j = 0; j < boxes; j++)
                 {
                     int a = _slotBoxes[brow1 + j];
                     int b = _activeBox[a];
                     Vector3 q = _boxM[brow1 + a].MultiplyPoint3x4(p);
-                    if (s2 >= 0) q = q * w1 + _boxM[brow2 + a].MultiplyPoint3x4(p) * w2;
+                    Vector3 vel = _boxV[brow1 + a];
+                    if (s2 >= 0) { q = q * w1 + _boxM[brow2 + a].MultiplyPoint3x4(p) * w2; vel = vel * w1 + _boxV[brow2 + a] * w2; }
                     float sd = BoxSigned(q, StudioColliders.BoxHalf[b]);     // world units, < 0 inside
+                    if (sd < gap) gap = sd;
                     if (sd < 0f)
                     {
-                        float pen = -sd;
-                        if (pen > c.BoxPen[b])
-                        {
-                            c.BoxPen[b] = pen;
-                            c.BoxHitPoint[b] = _meshToWorld[s1].MultiplyPoint3x4(p);
-                        }
-                        float t = Mathf.Min(Mathf.Min(SoftPen(pen, band * 0.25f), cap) * dentScale, torso * MaxDentTorso) * toMesh;
-                        if (t > dent)
-                        {
-                            dent = t;
-                            spread = Vector3.zero;
-                            Matrix4x4 inv = _boxInv[brow1 + a];
-                            // Same rule as capsules: box in front of the skin -> dent in,
-                            // box inside the body -> push out through the nearest box face.
-                            Vector3 boxCentre = inv.MultiplyPoint3x4(Vector3.zero);
-                            float front = Vector3.Dot(boxCentre - p, n) > 0f ? 1f : 0f;
-                            Vector3 face = inv.MultiplyVector(NearestFace(q, StudioColliders.BoxHalf[b]));
-                            dentDir = front > 0f ? -n : Normalized(face, -n);
-                        }
+                        float pen = Mathf.Min(-sd, maxDepth);
+                        float q2 = pen * pen;
+                        press4 += q2 * q2;
+                        if (-sd > c.BoxPen[b]) { c.BoxPen[b] = -sd; c.BoxHitPoint[b] = _meshToWorld[s1].MultiplyPoint3x4(p); }
                     }
-                    else if (sd < band && squish > 0f)
+                    else if (sd < band * 0.5f && bulgeAmt > 0f && c.BoxPrevPen[b] > 0f)
                     {
-                        float pressed = Mathf.Min(c.BoxPrevPen[b], cap);
-                        if (pressed > 0f)
-                            bulge += pressed * toMesh * dentScale * squish * 0.3f * Mathf.Sin(sd / band * Mathf.PI);
+                        float sn = Mathf.Sin(sd / (band * 0.5f) * Mathf.PI);
+                        float bb = Mathf.Min(c.BoxPrevPen[b], maxDepth) * bulgeAmt * sn * sn;
+                        float q2 = bb * bb;
+                        bulge4 += q2 * q2;
+                    }
+                    if (sd < band && slap > 0f && !arm)
+                    {
+                        float vn = -Vector3.Dot(vel, n) * inv;
+                        if (vn > vSlap)
+                        {
+                            float f = 1f - Mathf.Max(sd, 0f) / band;
+                            float sl = slap * (vn - vSlap) * f * f;
+                            if (sl > imp) imp = sl;
+                        }
                     }
                 }
             }
 
-            if (dent > 0f) return spread + dentDir * dent;
-            if (bulge > 0f) return n * Mathf.Min(bulge, torso * 0.03f * toMesh * Mathf.Max(1f, dentScale));
-            return Vector3.zero;
+            // Overlapping fingers blend smoothly (4-norm) instead of the deepest one winning with a crease.
+            float target = press4 > 0f ? Mathf.Sqrt(Mathf.Sqrt(press4)) : 0f;
+            if (bulge4 > 0f)
+            {
+                float bulge = Mathf.Sqrt(Mathf.Sqrt(bulge4));
+                float room = Mathf.Max(gap - 0.0005f * k, 0f); // a bulge never rises into the finger
+                target -= Mathf.Min(bulge, room);
+            }
+            return target;
+        }
+
+        private bool SlotNear(int v)
+        {
+            int s1 = _dom[v] < _boneSlot.Length ? _boneSlot[_dom[v]] : -1;
+            return s1 >= 0 && (_slotCapCount[s1] > 0 || _slotBoxCount[s1] > 0);
+        }
+
+        private void AddSim(int v)
+        {
+            if (_simStamp[v] == _stamp || _lock[v] <= 0f) return;
+            _simStamp[v] = _stamp;
+            _sim[_simCount++] = v;
+        }
+
+        /// <summary>
+        /// Targets from the contacts, then the flesh: per vertex a spring toward its target plus a wave
+        /// term to its neighbours (a press spreads and a slap ripples), smoothed for display.
+        /// Works only on vertices that move and their neighbours; allocation free.
+        /// </summary>
+        private void Solve(Contacts c, bool contacts, float maxDepth, float squish, float recovery, float slap,
+                           float kScale, float torso, float dt, out int live, out int pressed, out float maxDent)
+        {
+            live = 0; pressed = 0; maxDent = 0f;
+            _stamp++;
+            _simCount = 0;
+
+            // mesh units per world unit at every vertex (bones scaled by sliders / KKABMX differ)
+            for (int q = 0; q < _canonCount; q++)
+            {
+                int v = _canon[q];
+                int s1 = _dom[v] < _boneSlot.Length ? _boneSlot[_dom[v]] : -1;
+                int s2 = _dom2[v] >= 0 && _dom2[v] < _boneSlot.Length ? _boneSlot[_dom2[v]] : -1;
+                float t1 = s1 >= 0 ? _toMesh[s1] : 0f;
+                float t2 = s2 >= 0 ? _toMesh[s2] : t1;
+                _vtm[v] = t1 > 0f ? (t2 > 0f ? t1 * _domW[v] + t2 * (1f - _domW[v]) : t1) : 0f;
+            }
+
+            // recent slaps fade
+            for (int i = 0; i < _impS.Length; i++) _impS[i] *= Mathf.Exp(-3f * dt);
+
+            // ---- 1. targets
+            float bulgeAmt = BulgeBase * squish;
+            float bestImp = 0f; int bestV = -1;
+            for (int q = 0; q < _canonCount; q++)
+            {
+                int v = _canon[q];
+                if (_lock[v] <= 0f || _vtm[v] <= 0f)
+                {
+                    _sd[v] = 0f; _sv[v] = 0f; _st[v] = 0f; _eng[v] = false; _hold[v] = 0;
+                    _pushT[v] = Vector3.zero; _pushB[v] = Vector3.zero;
+                    continue;
+                }
+                float imp = 0f;
+                Vector3 push = Vector3.zero;
+                float tgt = contacts && SlotNear(v) ? PressTarget(v, c, maxDepth, bulgeAmt, slap, torso, out imp, out push) : 0f;
+                float prev = _st[v];
+                if (prev != 0f && tgt != 0f)
+                {
+                    // tiny changes are eased in: posed fingers do not shimmer
+                    float dlt = tgt - prev;
+                    float x = Mathf.Abs(dlt) / (maxDepth * 0.12f);
+                    x *= x;
+                    if (x < 1f) tgt = prev + dlt * x;
+                }
+                _st[v] = tgt;
+                _eng[v] = tgt > 0f;
+                _hold[v] = tgt != 0f ? (_hold[v] < 255 ? (byte)(_hold[v] + 1) : (byte)255) : (byte)0;
+                if (imp > 0f)
+                {
+                    float capImp = maxDepth * SlapCapDepths * (slap / SoftFleshDeformer.SlapGain); // Impact Ripple scales it
+                    if (imp > capImp) imp = capImp;
+                    if (_hold[v] > 30) imp *= 1f - 0.85f * Mathf.Min(Mathf.Abs(prev) / (maxDepth * 0.35f), 1f);
+                    _sv[v] += imp;
+                    if (imp > bestImp) { bestImp = imp; bestV = v; }
+                }
+                _pushT[v] = push;
+                if (tgt > 0f) pressed++;
+                if (tgt != 0f || _sd[v] != 0f || _sv[v] != 0f || push.x != 0f || push.y != 0f || push.z != 0f ||
+                    _pushB[v].x != 0f || _pushB[v].y != 0f || _pushB[v].z != 0f)
+                {
+                    AddSim(v);
+                    for (int j = _adjStart[v]; j < _adjStart[v + 1]; j++) AddSim(_adjList[j]);
+                }
+            }
+            if (bestV >= 0 && bestImp > 0.05f * kScale)
+            {
+                int slot = 0;
+                for (int i = 1; i < _impS.Length; i++) if (_impS[i] < _impS[slot]) slot = i;
+                _impP[slot] = _rest[bestV];
+                _impS[slot] = Mathf.Min(1f, bestImp / kScale);
+            }
+            if (_simCount == 0) return;
+
+            // ---- 2. the flesh
+            float K = Stiffness * (0.25f + 0.75f * recovery);
+            float anchorK = K * (1f - 0.85f * Wave), softK = K * 0.06f;
+            float ws = WaveSpeed * kScale;
+            float mpw = Mathf.Max(MeshPerWorld(), 1e-6f);
+            float eFloor = Mathf.Max(_spacing / mpw * 0.7f, 1e-4f * kScale);
+            float kcNum = 4f * ws * ws;
+            float kcMax = kcNum / (eFloor * eFloor);
+            int steps = Mathf.Clamp(Mathf.CeilToInt(dt * Mathf.Sqrt(K + kcMax) / 0.6f), 1, 16);
+            float sdt = dt / steps;
+            float stable = 0.6f * steps / Mathf.Max(dt, 1e-5f);
+            stable = stable * stable - K;
+            if (stable < 0f) stable = 0f;
+            if (kcMax > stable) kcMax = stable;
+            float lim = maxDepth * 2f, vlim = 40f * maxDepth * Mathf.Sqrt(K + kcMax);
+            float impR2 = 0.0144f * kScale * kScale;
+
+            for (int i = 0; i < _simCount; i++)
+            {
+                int v = _sim[i];
+                float sum = 0f; int cnt = 0;
+                for (int j = _adjStart[v]; j < _adjStart[v + 1]; j++) { sum += _st[_adjList[j]]; cnt++; }
+                _tavg[v] = cnt > 0 ? sum / cnt : 0f;
+                float soft = 0f;
+                if (!_handSkin[v])
+                    for (int m = 0; m < _impS.Length; m++)
+                    {
+                        if (_impS[m] <= 0.02f) continue;
+                        float d2 = (_rest[v] - _impP[m]).sqrMagnitude / (_vtm[v] * _vtm[v]) / impR2;
+                        soft += _impS[m] / (1f + d2 * d2);
+                    }
+                _soft[v] = Mathf.Min(soft * SlapSoften, 1f);
+            }
+
+            if (dt > 0f)
+                for (int step = 0; step < steps; step++)
+                {
+                    for (int i = 0; i < _simCount; i++) { int v = _sim[i]; _sdP[v] = _sd[v]; _svP[v] = _sv[v]; }
+                    for (int i = 0; i < _simCount; i++)
+                    {
+                        int v = _sim[i];
+                        float nd = 0f, nv = 0f; int cnt = 0;
+                        for (int j = _adjStart[v]; j < _adjStart[v + 1]; j++)
+                        {
+                            int o = _adjList[j];
+                            if (_simStamp[o] == _stamp) { nd += _sdP[o]; nv += _svP[o]; }
+                            cnt++;
+                        }
+                        if (cnt > 0) { nd /= cnt; nv /= cnt; }
+                        float u = _sd[v], vel = _sv[v], tg = _st[v];
+                        bool arm = _handSkin[v];
+                        float soft = arm ? 0f : _soft[v];
+                        float kv = tg != 0f || arm ? K : anchorK + (softK - anchorK) * soft;
+                        float e = Mathf.Max(eFloor, _edge[v] / _vtm[v]);
+                        float kc = Mathf.Min(kcNum / (e * e), kcMax);
+                        float shield = 1f;
+                        if (tg != 0f && _hold[v] > 30)
+                        {
+                            shield = 1f - 0.85f * Mathf.Min(Mathf.Abs(tg) / (maxDepth * 0.35f), 1f);
+                            kc *= shield;
+                        }
+                        float force = kv * (tg - u);
+                        if (!arm) force += kc * (nd - _tavg[v] - (u - tg));
+                        float damp = Damping * (1f - 0.75f * soft);
+                        float visc = arm ? 0f : Viscosity * (2f * ws) / e * shield;
+                        vel = (vel + force * sdt + visc * sdt * nv) / (1f + (damp + visc) * sdt);
+                        if (vel > vlim) vel = vlim; else if (vel < -vlim) vel = -vlim;
+                        u += vel * sdt;
+                        if (u > lim) { u = lim; if (vel > 0f) vel = 0f; }
+                        else if (u < -lim) { u = -lim; if (vel < 0f) vel = 0f; }
+                        _sd[v] = u;
+                        _sv[v] = vel;
+                    }
+                }
+
+            // ---- 3. settle, smooth for display
+            float thr = Mathf.Max(maxDepth * 0.008f, 1e-5f * kScale), vthr = thr * 30f;
+            float pushRate = 1f - Mathf.Exp(-14f * dt);
+            float pushEps = 5e-5f * kScale;
+            float peak = 0f;
+            for (int i = 0; i < _simCount; i++)
+            {
+                int v = _sim[i];
+                Vector3 pb = _pushB[v] + (_pushT[v] - _pushB[v]) * pushRate;
+                float pbw = pb.magnitude / _vtm[v];
+                if (pbw < pushEps && _pushT[v].sqrMagnitude == 0f) { pb = Vector3.zero; pbw = 0f; }
+                _pushB[v] = pb;
+                float u = _sd[v];
+                if (Mathf.Abs(u) > thr || Mathf.Abs(_sv[v]) > vthr || pbw > 0f || _st[v] != 0f) live++;
+                else { _sd[v] = 0f; _sv[v] = 0f; u = 0f; }
+                _rd[v] = u;
+                float au = Mathf.Abs(u);
+                if (au > peak) peak = au;
+            }
+
+            int pairs = Mathf.Min(SmoothPairs, Mathf.Max(2, _simCount / 40));
+            if (peak > 0f)
+            {
+                float[] src = _rd, dst = _rdB;
+                for (int pass = 0; pass < pairs * 2; pass++)
+                {
+                    float lam = (pass & 1) == 0 ? 0.5f : -0.53f;   // shrink then grow: smooths without flattening
+                    for (int i = 0; i < _simCount; i++)
+                    {
+                        int v = _sim[i];
+                        float sum = 0f; int cnt = 0;
+                        for (int j = _adjStart[v]; j < _adjStart[v + 1]; j++)
+                        {
+                            int o = _adjList[j];
+                            if (_simStamp[o] == _stamp) sum += src[o];
+                            cnt++;
+                        }
+                        float cur = src[v];
+                        dst[v] = cnt > 0 ? cur + lam * (sum / cnt - cur) : cur;
+                    }
+                    float[] sw = src; src = dst; dst = sw;
+                }
+                if (src != _rd) for (int i = 0; i < _simCount; i++) { int v = _sim[i]; _rd[v] = src[v]; }
+                float after = 0f;
+                for (int i = 0; i < _simCount; i++) { float a = Mathf.Abs(_rd[_sim[i]]); if (a > after) after = a; }
+                if (after > 1e-7f && peak > after)
+                {
+                    float gain = Mathf.Min(peak / after, 2f);
+                    for (int i = 0; i < _simCount; i++) _rd[_sim[i]] *= gain;
+                }
+            }
+
+            for (int i = 0; i < _simCount; i++)
+            {
+                int v = _sim[i];
+                float rd = _rd[v];
+                float tg = _st[v] * 0.9f;
+                if (tg > 0f)
+                {
+                    float floor = _sd[v] < tg ? _sd[v] : tg;  // a held press never smooths away
+                    if (rd < floor) rd = floor;
+                }
+                float lw = _lock[v];
+                _dentOut[v] = (_weldN[v] * (-rd * _vtm[v]) + _pushB[v]) * lw;
+                float m = Mathf.Abs(rd) * _vtm[v];
+                if (m > maxDent) maxDent = m;
+            }
         }
 
         private static bool IsHandBone(string name)
@@ -1817,9 +2118,8 @@ namespace SoftSway
             for (int i = 0; i < N; i++)
             {
                 _disp[i] = crease ? _creaseOff[i] : Vector3.zero;
-                _dent[i] = Vector3.zero;
-                _engaged[i] = false;
-                _dentVel[i] = Vector3.zero;
+                _sd[i] = 0f; _sv[i] = 0f; _st[i] = 0f; _eng[i] = false; _hold[i] = 0; _soft[i] = 0f;
+                _pushT[i] = Vector3.zero; _pushB[i] = Vector3.zero;
             }
             for (int i = 0; i < N; i++) _outV[i] = crease ? _base[i] + _disp[_weld[i]] : _base[i];
             _clone.SetVertices(_outV);

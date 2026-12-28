@@ -220,6 +220,15 @@ namespace SoftSway
         public void Wake() { _wake = true; }
 
         /// <summary>Velocity spike on both cheek springs (Timeline "Cheek Impulse").</summary>
+        /// <summary>Poke butt / Butt Impulse: wobble the butt flesh too (needs Impact Ripple or Limb Jelly on).</summary>
+        public void KickButt(float strength, Vector3 dir)
+        {
+            Vector3 v = dir * (BodyScale * 0.9f * strength);
+            _springs[SpringButtL].Kick(v);
+            _springs[SpringButtR].Kick(v * 0.9f);
+            _wake = true;
+        }
+
         public void KickCheeks(float strength)
         {
             Vector3 v = (_cha != null ? _cha.transform.up : Vector3.up) * (BodyScale * 1.1f * strength);
@@ -459,7 +468,8 @@ namespace SoftSway
             {
                 if (!SpringOn(g, limbs, face, true) || _springs[g].Anchor == null) continue;
                 float d = (_springs[g].Anchor.position - at).magnitude / reach;
-                _springs[g].Kick(v * (k * Mathf.Exp(-d * d)));
+                float gain = g == SpringButtL || g == SpringButtR ? 1.8f : 1f; // the butt is the softest part: make slaps show
+                _springs[g].Kick(v * (k * gain * Mathf.Exp(-d * d)));
             }
             if (self != null)
             {
@@ -472,7 +482,7 @@ namespace SoftSway
                 if (_butt != null)
                 {
                     float d = (_butt.position - at).magnitude / reach;
-                    self.KickChains(false, v * (kb * Mathf.Exp(-d * d)));
+                    self.KickChains(false, v * (kb * 2.5f * Mathf.Exp(-d * d)));
                 }
             }
             _wake = true;
@@ -629,6 +639,13 @@ namespace SoftSway
         {
             Count = 0;
             BoxCount = 0;
+        }
+
+        /// <summary>A hand or finger collider (of any character), or the Test dent ball.</summary>
+        public bool IsHand(int k)
+        {
+            int key = Key[k];
+            return key >= 0 && key < 100000 && key % SoftFleshDeformer.KeyStride < SoftFleshDeformer.BodyKeyOffset;
         }
 
         public void Add(Vector3 a, Vector3 b, float r, int key, bool self, int part = -1)
@@ -1350,6 +1367,7 @@ namespace SoftSway
                 Vector3 diff = p - centre;
                 float d2 = diff.sqrMagnitude;
                 bool selfPart = part >= 0;
+                bool hand = c.IsHand(k);
                 float sp = Mathf.Min(_spacing, torso * toMesh * 0.06f);  // never trust a weird mesh beyond 6% of torso
                 float foot = selfPart ? r : r + Mathf.Min(sp * FootprintSpacings, Mathf.Max(r * 1.5f, sp)); // pressed patch
                 float ring = selfPart ? 0f : Mathf.Max(r * (BulgeOuter - 1f), sp * 1.5f);
@@ -1362,7 +1380,9 @@ namespace SoftSway
                 float above = -Vector3.Dot(diff, n);                     // collider axis height over the skin
                 float lateral = Mathf.Sqrt(Mathf.Max(0f, d2 - above * above));
                 float footPen = 0f;
-                if (!selfPart && above > 0f && lateral < foot) // only skin facing the collider
+                // Only skin facing the collider. A finger that has sunk into the skin (posed into the breast)
+                // pushes the skin under it down too, but only close to the finger, never on the far side.
+                if (!selfPart && lateral < foot && (above > 0f || (hand && above > -r && dist < foot + r)))
                 {
                     float x = lateral / foot;
                     float fall = (1f - x * x);
@@ -1379,7 +1399,8 @@ namespace SoftSway
                         c.Pen[k] = penWorld;
                         c.HitPoint[k] = _meshToWorld[s1].MultiplyPoint3x4(p);
                     }
-                    float t = Mathf.Min(SoftPen(pen, r * SoftEdge), Mathf.Max(r * DentCap, sp * 0.8f)) * dentScale;
+                    float cap = hand ? Mathf.Max(r * 1.5f, sp) : Mathf.Max(r * DentCap, sp * 0.8f);
+                    float t = Mathf.Min(SoftPen(pen, r * SoftEdge), cap) * dentScale;
                     // Her own parts meet halfway and flatten against each other, gently.
                     if (selfPart) t = Mathf.Min(pen * 0.5f, torso * toMesh * SelfCapTorso) * Mathf.Min(dentScale, 1.5f);
                     t = Mathf.Min(t, torso * toMesh * MaxDentTorso);
@@ -1394,7 +1415,7 @@ namespace SoftSway
                         dent = t;
                         // In front of the skin (a hand, a body pressing on it): dent straight in.
                         // Inside the body (something pushed in): move the skin out of its way instead.
-                        float front = Mathf.Clamp01(Vector3.Dot(centre - p, n) / r * 2f + 0.5f);
+                        float front = hand ? 1f : Mathf.Clamp01(Vector3.Dot(centre - p, n) / r * 2f + 0.5f); // hands press straight in
                         Vector3 away = dist > 1e-6f ? diff / dist : n;
                         dentDir = Normalized(-n * front + away * (1f - front), -n);
                         // squish: skin slides away from the contact centre across the surface
@@ -1406,7 +1427,7 @@ namespace SoftSway
                 else if (squish > 0f && !selfPart)
                 {
                     // bulge: a soft ring rises around a collider that is pressing in (sized by last frame)
-                    float pressed = Mathf.Min(c.PrevPen[k] * toMesh, Mathf.Max(r * DentCap, sp * 0.8f));
+                    float pressed = Mathf.Min(c.PrevPen[k] * toMesh, hand ? Mathf.Max(r * 1.5f, sp) : Mathf.Max(r * DentCap, sp * 0.8f));
                     if (pressed > 0f)
                     {
                         float u = Mathf.Clamp01((lateral - foot * 0.7f) / (outer - foot * 0.7f));

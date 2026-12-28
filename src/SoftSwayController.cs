@@ -288,7 +288,11 @@ namespace SoftSway
             float scale = _flesh != null ? _flesh.BodyScale : 0.5f;
             Vector3 up = ChaControl.transform.up;
             if (which == ImpulseBreast && _applier != null) _applier.Kick(true, up * (scale * 0.03f * strength));
-            else if (which == ImpulseButt && _applier != null) _applier.Kick(false, up * (scale * 0.025f * strength));
+            else if (which == ImpulseButt)
+            {
+                if (_applier != null) _applier.Kick(false, up * (scale * 0.025f * strength));
+                if (_flesh != null) _flesh.KickButt(strength, up);
+            }
             else if (which == ImpulseCheek && _flesh != null) _flesh.KickCheeks(strength);
         }
 

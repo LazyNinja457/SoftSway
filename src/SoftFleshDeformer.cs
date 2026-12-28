@@ -561,15 +561,28 @@ namespace SoftSway
         private void EnsureMeshes()
         {
             // Another plugin or the game swapped the mesh: drop our clone and clone the new one.
-            if (_body != null && !_body.Valid) { _body.Dispose(); _body = null; _searchesLeft = SearchAttempts; }
-            if (_face != null && !_face.Valid) { _face.Dispose(); _face = null; _searchesLeft = SearchAttempts; }
+            if (_body != null && !_body.Valid) { LogSwap(_body); _body.Dispose(); _body = null; _searchesLeft = SearchAttempts; }
+            if (_face != null && !_face.Valid) { LogSwap(_face); _face.Dispose(); _face = null; _searchesLeft = SearchAttempts; }
             if ((_body != null && _face != null) || _searchesLeft <= 0 || Time.frameCount < _nextSearchFrame) return;
             _searchesLeft--;
             _nextSearchFrame = Time.frameCount + 60; // a few tries about a second apart (meshes may still be loading)
 
             if (_hips == null || _neck == null) FindBones();
-            if (_body == null) _body = FleshMesh.Create(FindRenderer(_cha.objBody, BodyMeshName), _springs);
-            if (_face == null) _face = FleshMesh.Create(FindRenderer(_cha.objHead, FaceMeshName), _springs);
+            if (_body == null)
+            {
+                _body = FleshMesh.Create(FindRenderer(_cha.objBody, BodyMeshName), _springs, _originals);
+                if (_body != null) SoftSwayPlugin.Log.LogInfo("Soft flesh (" + (_cha.fileParam != null ? _cha.fileParam.fullname : "?") + "): body mesh '" + _body.SourceName + "', " + _body.N + " verts.");
+            }
+            if (_face == null) _face = FleshMesh.Create(FindRenderer(_cha.objHead, FaceMeshName), _springs, _originals);
+        }
+
+        /// <summary>The game's own meshes we cloned, by renderer: never clone a copy of our own dented mesh.</summary>
+        private readonly Dictionary<SkinnedMeshRenderer, Mesh> _originals = new Dictionary<SkinnedMeshRenderer, Mesh>();
+
+        private void LogSwap(FleshMesh m)
+        {
+            string who = _cha != null && _cha.fileParam != null ? _cha.fileParam.fullname : "?";
+            SoftSwayPlugin.Log.LogInfo("Soft flesh (" + who + "): " + m.SwapReason() + "; taking the new mesh.");
         }
 
         private void FindBones()
@@ -1007,11 +1020,33 @@ namespace SoftSway
 
         public bool Valid { get { return _r != null && _clone != null && _r.sharedMesh == _clone && _r.gameObject.activeInHierarchy && _r.enabled; } }
 
-        public static FleshMesh Create(SkinnedMeshRenderer r, FleshSpring[] springs)
+        public string SourceName { get { return _original != null ? _original.name : "?"; } }
+
+        public string SwapReason()
+        {
+            if (_r == null) return "mesh renderer removed";
+            if (!_r.gameObject.activeInHierarchy || !_r.enabled) return _r.name + " hidden";
+            Mesh m = _r.sharedMesh;
+            return _r.name + " mesh replaced by another plugin with '" + (m != null ? m.name + "' (" + m.vertexCount + " verts)" : "none'");
+        }
+
+        public static FleshMesh Create(SkinnedMeshRenderer r, FleshSpring[] springs, Dictionary<SkinnedMeshRenderer, Mesh> originals)
         {
             if (r == null || SoftFleshDeformer.IsNeverDeform(r.name)) return null;
             Mesh src = r.sharedMesh;
             if (src == null || !src.isReadable || src.vertexCount < 3) return null;
+            Mesh first;
+            if (src.name.Contains("(SoftSway)"))
+            {
+                // A copy of our own clone (dents and all): start again from the game's original instead.
+                if (originals.TryGetValue(r, out first) && first != null && first.vertexCount == src.vertexCount)
+                {
+                    SoftSwayPlugin.Log.LogInfo("Soft flesh: " + r.name + " was given a copy of Soft Sway's mesh; using the original '" + first.name + "'.");
+                    r.sharedMesh = first;
+                    src = first;
+                }
+            }
+            else originals[r] = src;
             try
             {
                 var m = new FleshMesh();

@@ -315,10 +315,10 @@ namespace SoftSway
             GUILayout.Label(name.Replace("<", "(").Replace(">", ")"), GUILayout.ExpandWidth(true));
             if (e == null)
             {
-                if (GUILayout.Button(new GUIContent("Make collider", "Fit a box around this item."), GUILayout.Width(110f)))
+                if (GUILayout.Button(new GUIContent("Make collider", "Fit a shape to this item (picked automatically, change it below)."), GUILayout.Width(110f)))
                 {
-                    StudioColliders.Add(item, ColliderShape.Box);
-                    Flash("Collider added. Tick \"Studio items press in\" on each character that should react.");
+                    StudioColliders.Entry added = StudioColliders.AddAuto(item);
+                    Flash(added.Shape + " collider added. Tick \"Studio items press in\" on each character that should react.");
                 }
             }
             else if (GUILayout.Button("Remove", GUILayout.Width(80f)))

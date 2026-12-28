@@ -114,7 +114,7 @@ Item shapes can't be detected automatically: the box around a sofa would include
 
 **Seeing colliders:** item colliders are drawn as **green outlines** while the Soft Sway window is open. Tick *Show body colliders* to also see every character's colliders (**yellow** = hands, **blue** = body parts), and *Always show* to keep the outlines on with the window closed. Outlines are never saved into renders unless *Always show* is on.
 
-Use **Capsule** for long rounded items: a Box fitted around them includes the base and pushes the skin flat.
+**Make collider** picks the shape for you (long items get a Capsule, round ones a Sphere, the rest a Box), fitted to the item's real surface. You can still switch shapes and adjust *Size*.
 
 Colliders follow the item when it moves, are saved with the scene, and are copied or removed along with the item. Use one collider per flat part: for a sofa, make the seat cushion and the back separate items, or use a box only for the seat.
 
@@ -160,6 +160,7 @@ Soft Sway takes over those same bones instead of adding new physics on top. That
 - **Own copy of the mesh.** Each character gets a private copy of its body (`o_body_a`) and face (`cf_O_face`) mesh, so other characters using the same base mesh are never affected. Eyes, lashes, teeth and tongue are never touched. Turning the features off puts the game's original mesh back.
 - **No torn seams.** Copies of a vertex that sit at the same spot (texture seams) always move together. Real openings, like the neck edge where body and head meet, are locked in place and the effect fades in over the next two rows of vertices.
 - **Springs, not a full simulation.** Limb Jelly and Face Wobble are a few springs per character (thighs, calves, upper arms, cheeks). The game's own skin weights decide how much each part of the skin follows them.
+- **Colliders fit the body.** Every finger segment, the fingertips and the palm are separate capsules, so a grabbing hand presses in along its whole length. Body colliders are sized from each character's own skin, so thick thighs or a big butt get matching colliders.
 - **Colliders are capsules.** Fingertips, palms and body parts are capsules (a line with a radius); Studio items are boxes, spheres or capsules. Each part of the skin only tests the colliders near it, so two characters pressed together stay fast.
 - **Dents follow the real surface.** Touches are measured against the skin's current shape, including facial expressions and mouth shapes, and shading is updated without seam lines.
 - **Sleeps when idle.** If no hand is near and everything has settled, no mesh work happens at all.

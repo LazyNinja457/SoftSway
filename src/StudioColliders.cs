@@ -26,6 +26,9 @@ namespace SoftSway
             public float Size = 1f;        // 0.5 .. 1.5
             public Vector3 LocalCenter;
             public Vector3 LocalExtents;   // half size in the item's root space
+            // Fitted to the actual vertices (root space): capsule along the longest axis, and a sphere.
+            public Vector3 LocalCapA, LocalCapB;
+            public float LocalCapR, LocalSphereR;
         }
 
         public const int MaxBoxes = 8;
@@ -54,6 +57,25 @@ namespace SoftSway
             return null;
         }
 
+        /// <summary>Pick the shape that suits the item: long -> Capsule, roundish -> Sphere, else Box.</summary>
+        public static ColliderShape AutoShape(Entry e)
+        {
+            Vector3 x = e.LocalExtents;
+            float a = Mathf.Max(x.x, Mathf.Max(x.y, x.z)), c = Mathf.Min(x.x, Mathf.Min(x.y, x.z));
+            float b = x.x + x.y + x.z - a - c;
+            if (a > b * 1.7f) return ColliderShape.Capsule;
+            if (a < c * 1.35f) return ColliderShape.Sphere;
+            return ColliderShape.Box;
+        }
+
+        /// <summary>Mark an item as a collider with an automatically chosen shape.</summary>
+        public static Entry AddAuto(OCIItem oci)
+        {
+            Entry e = Add(oci, ColliderShape.Box);
+            e.Shape = AutoShape(e);
+            return e;
+        }
+
         public static Entry Add(OCIItem oci, ColliderShape shape)
         {
             Entry e = Find(oci);
@@ -73,40 +95,70 @@ namespace SoftSway
                 if (Entries[i].Oci == oci) Entries.RemoveAt(i);
         }
 
-        /// <summary>Fit an axis-aligned box (in the item's root space) around all of its meshes.</summary>
+        /// <summary>
+        /// Fit the shapes to the item's real vertices (in the item's root space): a box around them,
+        /// a capsule along the longest axis whose radius covers most of the surface, and a sphere.
+        /// </summary>
         public static void Fit(Entry e)
         {
             GameObject go = e.Oci == null ? null : e.Oci.objectItem;
             if (go == null) return;
             Transform root = go.transform;
-            bool any = false;
-            Vector3 min = Vector3.zero, max = Vector3.zero;
+            var pts = new List<Vector3>();
+            var tmp = new List<Vector3>();
 
             foreach (MeshFilter mf in go.GetComponentsInChildren<MeshFilter>(true))
-                if (mf.sharedMesh != null) Encapsulate(root, mf.transform, mf.sharedMesh.bounds, ref min, ref max, ref any);
+                AddVertices(root, mf.transform, mf.sharedMesh, pts, tmp);
             foreach (SkinnedMeshRenderer sk in go.GetComponentsInChildren<SkinnedMeshRenderer>(true))
-                if (sk.sharedMesh != null) Encapsulate(root, sk.transform, sk.sharedMesh.bounds, ref min, ref max, ref any);
+                AddVertices(root, sk.transform, sk.sharedMesh, pts, tmp);
 
-            if (!any)
+            if (pts.Count == 0)
             {
-                min = new Vector3(-0.05f, -0.05f, -0.05f);
-                max = -min;
+                e.LocalCenter = Vector3.zero;
+                e.LocalExtents = new Vector3(0.05f, 0.05f, 0.05f);
+                e.LocalCapA = e.LocalCapB = Vector3.zero;
+                e.LocalCapR = e.LocalSphereR = 0.05f;
+                return;
             }
-            e.LocalCenter = (min + max) * 0.5f;
-            e.LocalExtents = (max - min) * 0.5f;
+
+            Vector3 min = pts[0], max = pts[0];
+            for (int i = 1; i < pts.Count; i++) { min = Vector3.Min(min, pts[i]); max = Vector3.Max(max, pts[i]); }
+            Vector3 center = (min + max) * 0.5f, ext = (max - min) * 0.5f;
+            e.LocalCenter = center;
+            e.LocalExtents = ext;
+
+            // capsule: radius = 85th percentile distance from the long axis, ends from the vertex spread
+            int axis = ext.x >= ext.y && ext.x >= ext.z ? 0 : ext.y >= ext.z ? 1 : 2;
+            Vector3 dir = axis == 0 ? Vector3.right : axis == 1 ? Vector3.up : Vector3.forward;
+            var radial = new float[pts.Count];
+            var round = new float[pts.Count];
+            float lo = float.MaxValue, hi = float.MinValue;
+            for (int i = 0; i < pts.Count; i++)
+            {
+                Vector3 d = pts[i] - center;
+                float along = Vector3.Dot(d, dir);
+                if (along < lo) lo = along;
+                if (along > hi) hi = along;
+                radial[i] = (d - dir * along).magnitude;
+                round[i] = d.magnitude;
+            }
+            System.Array.Sort(radial);
+            System.Array.Sort(round);
+            float r = Mathf.Max(radial[(int)(radial.Length * 0.85f)], 0.005f);
+            float a = lo + r, b = hi - r;
+            if (a > b) a = b = (lo + hi) * 0.5f;
+            e.LocalCapA = center + dir * a;
+            e.LocalCapB = center + dir * b;
+            e.LocalCapR = r;
+            e.LocalSphereR = Mathf.Max(round[(int)(round.Length * 0.8f)], 0.005f);
         }
 
-        private static void Encapsulate(Transform root, Transform t, Bounds b, ref Vector3 min, ref Vector3 max, ref bool any)
+        private static void AddVertices(Transform root, Transform t, Mesh mesh, List<Vector3> pts, List<Vector3> tmp)
         {
-            Vector3 c = b.center, x = b.extents;
-            for (int i = 0; i < 8; i++)
-            {
-                var corner = new Vector3(c.x + ((i & 1) == 0 ? -x.x : x.x), c.y + ((i & 2) == 0 ? -x.y : x.y), c.z + ((i & 4) == 0 ? -x.z : x.z));
-                Vector3 p = root.InverseTransformPoint(t.TransformPoint(corner));
-                if (!any) { min = p; max = p; any = true; continue; }
-                min = Vector3.Min(min, p);
-                max = Vector3.Max(max, p);
-            }
+            if (mesh == null || !mesh.isReadable) return;
+            tmp.Clear();
+            mesh.GetVertices(tmp);
+            for (int i = 0; i < tmp.Count; i++) pts.Add(root.InverseTransformPoint(t.TransformPoint(tmp[i])));
         }
 
         /// <summary>World shapes for this frame. Allocation-free; cheap to call from every character.</summary>
@@ -139,11 +191,19 @@ namespace SoftSway
                 else
                 {
                     if (CapCount >= MaxCapsules) continue;
-                    if (e.Shape == ColliderShape.Sphere)
+                    float avgScale = (Mathf.Abs(s.x) + Mathf.Abs(s.y) + Mathf.Abs(s.z)) / 3f * e.Size;
+                    if (e.Shape == ColliderShape.Sphere && e.LocalSphereR > 0f)
                     {
                         CapA[CapCount] = center;
                         CapB[CapCount] = center;
-                        CapR[CapCount] = (half.x + half.y + half.z) / 3f;
+                        CapR[CapCount] = e.LocalSphereR * avgScale;
+                    }
+                    else if (e.Shape == ColliderShape.Capsule && e.LocalCapR > 0f)
+                    {
+                        // Size scales the thickness; the ends stay on the item.
+                        CapA[CapCount] = root.TransformPoint(e.LocalCapA);
+                        CapB[CapCount] = root.TransformPoint(e.LocalCapB);
+                        CapR[CapCount] = e.LocalCapR * avgScale;
                     }
                     else
                     {

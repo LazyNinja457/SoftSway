@@ -20,8 +20,8 @@ namespace SoftSway
     /// </summary>
     internal sealed class SoftFleshDeformer
     {
-        internal const int MaxColliders = 96;  // capsules in the whole scene considered per frame
-        internal const int MaxActive = 32;     // capsules inside one mesh's bounds
+        internal const int MaxColliders = 192; // capsules in the whole scene considered per frame
+        internal const int MaxActive = 64;     // capsules inside one mesh's bounds
         internal const int MaxBoxes = StudioColliders.MaxBoxes;
 
         // ---- spring groups (weights come from the game's own skin weights for these bones)
@@ -55,11 +55,29 @@ namespace SoftSway
         private static readonly string[] NeverDeform = { "cf_O_eyeball", "cf_O_eyelash", "cf_O_tooth" };
 
         // ---- colliders on every character: (bone A, bone B or null, lerp t for hands, radius x torso)
-        private static readonly string[] HandA = { "cf_j_index03_L", "cf_j_middle03_L", "cf_j_thumb03_L", "cf_j_hand_L",
-                                                    "cf_j_index03_R", "cf_j_middle03_R", "cf_j_thumb03_R", "cf_j_hand_R" };
-        private static readonly string[] HandB = { null, null, null, "cf_j_middle01_L", null, null, null, "cf_j_middle01_R" };
-        private static readonly float[] HandT = { 0f, 0f, 0f, 0.55f, 0f, 0f, 0f, 0.55f };
-        private static readonly float[] HandR = { 0.048f, 0.048f, 0.05f, 0.11f, 0.048f, 0.048f, 0.05f, 0.11f };
+        // Hands: a capsule along every finger segment plus the fingertip and palm, so a grabbing hand
+        // presses in along its whole length and the skin bulges up between the fingers.
+        private static readonly string[] Fingers = { "thumb", "index", "middle", "ring", "little" };
+        private static readonly string[] HandA, HandB;
+        private static readonly float[] HandT, HandR;
+        private const float FingerR = 0.026f, TipR = 0.028f, PalmR = 0.05f; // x torso length
+
+        static SoftFleshDeformer()
+        {
+            var a = new List<string>(); var b = new List<string>(); var t = new List<float>(); var r = new List<float>();
+            foreach (string side in new[] { "_L", "_R" })
+            {
+                foreach (string f in Fingers)
+                {
+                    a.Add("cf_j_" + f + "01" + side); b.Add("cf_j_" + f + "02" + side); t.Add(1f); r.Add(FingerR);
+                    a.Add("cf_j_" + f + "02" + side); b.Add("cf_j_" + f + "03" + side); t.Add(1f); r.Add(FingerR);
+                    a.Add("cf_j_" + f + "03" + side); b.Add(null); t.Add(0f); r.Add(TipR);
+                }
+                a.Add("cf_j_hand" + side); b.Add("cf_j_middle01" + side); t.Add(1f); r.Add(PalmR);      // palm, wrist to knuckles
+                a.Add("cf_j_index01" + side); b.Add("cf_j_little01" + side); t.Add(1f); r.Add(PalmR * 0.8f); // across the knuckles
+            }
+            HandA = a.ToArray(); HandB = b.ToArray(); HandT = t.ToArray(); HandR = r.ToArray();
+        }
 
         private static readonly string[] BodyA = { "cf_j_thigh00_L", "cf_j_thigh00_R", "cf_j_leg01_L", "cf_j_leg01_R",
             "cf_d_siri01_L", "cf_d_siri01_R", "cf_j_waist01", "cf_j_spine01", "cf_j_spine02", "cf_j_bust02_L", "cf_j_bust02_R",
@@ -70,6 +88,23 @@ namespace SoftSway
         private static readonly float[] BodyR = { 0.14f, 0.14f, 0.085f, 0.085f, 0.12f, 0.12f, 0.19f, 0.17f, 0.16f, 0.075f, 0.075f,
             0.06f, 0.06f, 0.048f, 0.048f, 0.05f };
         private const int DanCollider = 15;
+        internal const int KeyStride = 128, BodyKeyOffset = 64; // collider key = owner * stride + index
+
+        // Skin bones whose vertices each body collider is fitted to (so the capsule matches this body).
+        private static readonly string[][] BodySkin =
+        {
+            new[] { "cf_s_thigh01_L", "cf_s_thigh02_L", "cf_s_thigh03_L" }, new[] { "cf_s_thigh01_R", "cf_s_thigh02_R", "cf_s_thigh03_R" },
+            new[] { "cf_s_leg01_L", "cf_s_leg02_L" }, new[] { "cf_s_leg01_R", "cf_s_leg02_R" },
+            new[] { "cf_s_siri_L" }, new[] { "cf_s_siri_R" },
+            new[] { "cf_s_waist01", "cf_s_waist02" }, new[] { "cf_s_spine01" }, new[] { "cf_s_spine02", "cf_s_spine03" },
+            new[] { "cf_s_bust01_L", "cf_s_bust02_L", "cf_s_bust03_L" }, new[] { "cf_s_bust01_R", "cf_s_bust02_R", "cf_s_bust03_R" },
+            new[] { "cf_s_arm01_L", "cf_s_arm02_L", "cf_s_arm03_L" }, new[] { "cf_s_arm01_R", "cf_s_arm02_R", "cf_s_arm03_R" },
+            new[] { "cf_s_forearm01_L", "cf_s_forearm02_L" }, new[] { "cf_s_forearm01_R", "cf_s_forearm02_R" },
+            new string[0],
+        };
+        private readonly float[] _bodyFit = (float[])BodyR.Clone(); // radius x torso, fitted to this body
+        private int _fitAttempts;
+        private int _nextFitFrame;
 
         private readonly ChaControl _cha;
         private readonly FleshSpring[] _springs = new FleshSpring[SpringCount];
@@ -133,10 +168,12 @@ namespace SoftSway
                     Transform a = _handA[i];
                     if (a == null) continue;
                     Transform b = _handB[i];
-                    Vector3 p = b == null ? a.position : Vector3.LerpUnclamped(a.position, b.position, HandT[i]);
-                    c.Add(p, p, HandR[i] * scale, owner * 64 + i, self);
+                    Vector3 pa = a.position;
+                    Vector3 pb = b == null ? pa : Vector3.LerpUnclamped(pa, b.position, HandT[i]);
+                    c.Add(pa, pb, HandR[i] * scale, owner * KeyStride + i, self);
                 }
             if (!bodies) return;
+            if (_fitAttempts < 3 && Time.frameCount >= _nextFitFrame) FitBodyColliders();
             bool dan = false;
             try { dan = _cha.fileStatus.visibleSonAlways || (_cha.sex == 0 && _cha.fileStatus.visibleSon); }
             catch { }
@@ -145,8 +182,85 @@ namespace SoftSway
                 Transform a = _bodyA[i];
                 if (a == null || (i == DanCollider && !dan)) continue;
                 Transform b = _bodyB[i];
-                c.Add(a.position, b != null ? b.position : a.position, BodyR[i] * scale, owner * 64 + 16 + i, false);
+                c.Add(a.position, b != null ? b.position : a.position, _bodyFit[i] * scale, owner * KeyStride + BodyKeyOffset + i, false);
             }
+        }
+
+        /// <summary>
+        /// Size the body capsules from this character's own skin: the average distance of the vertices
+        /// around each capsule from its centre line. Runs once per card load (it reads the mesh).
+        /// </summary>
+        private void FitBodyColliders()
+        {
+            _fitAttempts++;
+            _nextFitFrame = Time.frameCount + 60;
+            SkinnedMeshRenderer r = FindRenderer(_cha == null ? null : _cha.objBody, BodyMeshName);
+            Mesh mesh = r == null ? null : r.sharedMesh;
+            if (mesh == null || !mesh.isReadable) return;
+            try
+            {
+                var verts = new List<Vector3>(mesh.vertexCount);
+                mesh.GetVertices(verts);
+                BoneWeight[] w = mesh.boneWeights;
+                Matrix4x4[] bind = mesh.bindposes;
+                Transform[] bones = r.bones;
+                if (w == null || w.Length != verts.Count || bones == null) return;
+
+                // which collider each skinning bone belongs to
+                var owner = new int[bones.Length];
+                var toWorld = new Matrix4x4[bones.Length];
+                for (int b = 0; b < bones.Length; b++)
+                {
+                    owner[b] = -1;
+                    if (bones[b] == null || b >= bind.Length) continue;
+                    toWorld[b] = bones[b].localToWorldMatrix * bind[b];
+                    for (int c = 0; c < BodySkin.Length && owner[b] < 0; c++)
+                        for (int j = 0; j < BodySkin[c].Length; j++)
+                            if (bones[b].name == BodySkin[c][j]) { owner[b] = c; break; }
+                }
+
+                var sum = new double[BodyA.Length];
+                var count = new int[BodyA.Length];
+                for (int i = 0; i < verts.Count; i++)
+                {
+                    int dom, second;
+                    float share;
+                    TopBone(w[i], out dom, out second, out share);
+                    if (dom < 0 || dom >= bones.Length || share < 0.6f) continue; // skip joints
+                    int c = owner[dom];
+                    if (c < 0 || _bodyA[c] == null) continue;
+                    Vector3 p = toWorld[dom].MultiplyPoint3x4(verts[i]);
+                    Vector3 a = _bodyA[c].position, bb = _bodyB[c] != null ? _bodyB[c].position : a;
+                    Vector3 ab = bb - a;
+                    float l2 = ab.sqrMagnitude;
+                    float t = l2 > 1e-10f ? Mathf.Clamp01(Vector3.Dot(p - a, ab) / l2) : 0f;
+                    sum[c] += (p - (a + ab * t)).magnitude;
+                    count[c]++;
+                }
+
+                float scale = BodyScale;
+                for (int c = 0; c < BodyA.Length; c++)
+                {
+                    if (count[c] < 12) continue;
+                    float fitted = (float)(sum[c] / count[c]) / scale;
+                    _bodyFit[c] = Mathf.Clamp(fitted, BodyR[c] * 0.5f, BodyR[c] * 2.5f);
+                }
+                _fitAttempts = 3; // done
+            }
+            catch (System.Exception e)
+            {
+                SoftSwayPlugin.Log.LogWarning("Body collider fitting failed, using default sizes: " + e.Message);
+            }
+        }
+
+        private static void TopBone(BoneWeight w, out int dom, out int second, out float share)
+        {
+            dom = w.boneIndex0; float m = w.weight0; second = -1;
+            if (w.weight1 > m) { m = w.weight1; dom = w.boneIndex1; }
+            if (w.weight2 > m) { m = w.weight2; dom = w.boneIndex2; }
+            if (w.weight3 > m) { m = w.weight3; dom = w.boneIndex3; }
+            float total = w.weight0 + w.weight1 + w.weight2 + w.weight3;
+            share = total > 0f ? m / total : 0f;
         }
 
         /// <summary>Called every LateUpdate. Pass null settings when the plugin is off for this character.</summary>
@@ -1110,7 +1224,7 @@ namespace SoftSway
                     if (pressed > 0f)
                     {
                         float u = (dist - r) / (outer - r);
-                        bulge += pressed * dentScale * squish * 0.35f * Mathf.Sin(u * Mathf.PI);
+                        bulge += pressed * dentScale * squish * 0.5f * Mathf.Sin(u * Mathf.PI);
                     }
                 }
             }

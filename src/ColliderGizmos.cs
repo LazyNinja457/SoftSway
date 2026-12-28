@@ -49,7 +49,7 @@ namespace SoftSway
                     ctrl.Flesh.CollectColliders(Scratch, c, true, true, false);
                     for (int i = 0; i < Scratch.Count; i++)
                     {
-                        GL.Color(Scratch.Key[i] % 64 < 16 ? HandColor : BodyColor);
+                        GL.Color(Scratch.Key[i] % SoftFleshDeformer.KeyStride < SoftFleshDeformer.BodyKeyOffset ? HandColor : BodyColor);
                         Capsule(Scratch.A[i], Scratch.B[i], Scratch.R[i]);
                     }
                 }

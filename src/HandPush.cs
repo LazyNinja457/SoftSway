@@ -110,7 +110,7 @@ namespace SoftSway
 
         private static bool Wants(SoftSwayController c)
         {
-            return c != null && c.ChaControl != null && c.Settings != null && c.Settings.Enabled &&
+            return c != null && c.ChaControl != null && c.Settings != null && c.Settings.Enabled && !KKAPI.Maker.MakerAPI.InsideMaker &&
                    SoftSwayPlugin.MasterSwitch.Value && c.Settings.Flesh.PushEnabled;
         }
 

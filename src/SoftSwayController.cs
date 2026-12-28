@@ -153,7 +153,8 @@ namespace SoftSway
             bool on = Settings.Enabled && SoftSwayPlugin.MasterSwitch.Value;
             // Soft flesh runs just before the camera draws (see FleshBeforeRender): Studio FK, KKPE and
             // other pose tools move the hand bones late in the frame, after this LateUpdate.
-            _fleshSettings = on ? Settings.Flesh : null;
+            // Never in the character maker: the original body mesh is shown there, untouched.
+            _fleshSettings = on && !KKAPI.Maker.MakerAPI.InsideMaker ? Settings.Flesh : null;
             _fleshFrame = Time.frameCount;
             HandPush.SyncFrame(); // once per frame for everyone
             if (!_hooked) { Camera.onPreCull += FleshBeforeRender; _hooked = true; }

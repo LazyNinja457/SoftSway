@@ -15,7 +15,7 @@ namespace SoftSway
     {
         public const string GUID = "softsway.koikatsu";
         public const string PluginName = "Soft Sway";
-        public const string Version = "1.10.5";
+        public const string Version = "1.10.6";
 
         internal static ManualLogSource Log;
 

@@ -173,6 +173,7 @@ namespace SoftSway
         private FleshMesh _body, _face;
         private int _nextSearchFrame;
         private int _searchesLeft = SearchAttempts;
+        private bool _wasVisible;
         private const int SearchAttempts = 4;
         private bool _wake;
 
@@ -563,6 +564,9 @@ namespace SoftSway
             // Another plugin or the game swapped the mesh: drop our clone and clone the new one.
             if (_body != null && !_body.Valid) { LogSwap(_body); _body.Dispose(); _body = null; _searchesLeft = SearchAttempts; }
             if (_face != null && !_face.Valid) { LogSwap(_face); _face.Dispose(); _face = null; _searchesLeft = SearchAttempts; }
+            bool visible = _cha != null && _cha.visibleAll;
+            if (visible && !_wasVisible) _searchesLeft = SearchAttempts; // shown again: look for meshes once more
+            _wasVisible = visible;
             if ((_body != null && _face != null) || _searchesLeft <= 0 || Time.frameCount < _nextSearchFrame) return;
             _searchesLeft--;
             _nextSearchFrame = Time.frameCount + 60; // a few tries about a second apart (meshes may still be loading)
@@ -620,6 +624,7 @@ namespace SoftSway
             {
                 SkinnedMeshRenderer r = all[i];
                 if (r == null || r.name != name || IsNeverDeform(r.name) || r.sharedMesh == null) continue;
+                if (!r.gameObject.activeInHierarchy || !r.enabled) continue; // hidden: clone it once it is shown
                 int score = (r.gameObject.activeInHierarchy ? 4 : 0) + (r.enabled ? 2 : 0) + (r.isVisible ? 1 : 0);
                 if (score > bestScore) { best = r; bestScore = score; }
             }
@@ -1011,6 +1016,8 @@ namespace SoftSway
         private int _nActive, _nActiveBox;
         private float _lastTorso = RefTorso;
         private Vector3 _capMin, _capMax;      // all colliders' reach, world box
+        private readonly Vector3[] _aMin = new Vector3[SoftFleshDeformer.MaxActive], _aMax = new Vector3[SoftFleshDeformer.MaxActive];
+        private readonly float[] _aReach = new float[SoftFleshDeformer.MaxActive];
         private readonly int[] _active = new int[SoftFleshDeformer.MaxActive];
         private readonly int[] _activeBox = new int[SoftFleshDeformer.MaxBoxes];
 
@@ -1018,14 +1025,16 @@ namespace SoftSway
         private Vector3[] _dV, _dN, _dT;
         private bool _restDirty = true;
 
-        public bool Valid { get { return _r != null && _clone != null && _r.sharedMesh == _clone && _r.gameObject.activeInHierarchy && _r.enabled; } }
+        /// <summary>Still our clone on its renderer (hidden or not).</summary>
+        public bool Valid { get { return _r != null && _clone != null && _r.sharedMesh == _clone; } }
+        /// <summary>Drawn right now (a hidden character just pauses; nothing is rebuilt).</summary>
+        public bool Shown { get { return _r.gameObject.activeInHierarchy && _r.enabled; } }
 
         public string SourceName { get { return _original != null ? _original.name : "?"; } }
 
         public string SwapReason()
         {
             if (_r == null) return "mesh renderer removed";
-            if (!_r.gameObject.activeInHierarchy || !_r.enabled) return _r.name + " hidden";
             Mesh m = _r.sharedMesh;
             return _r.name + " mesh replaced by another plugin with '" + (m != null ? m.name + "' (" + m.vertexCount + " verts)" : "none'");
         }
@@ -1402,7 +1411,7 @@ namespace SoftSway
         public void Tick(FleshSpring[] springs, Contacts c, float dentScale, float squish, float recovery, float slap,
                          float torso, float dt, bool wake, float creaseWorld = 0f)
         {
-            if (!Valid) return;
+            if (!Valid || !Shown) return;
             if (UpdateCrease(creaseWorld)) wake = true;
 
             // ---- which spring groups on this mesh are moving, and their offset in mesh space
@@ -1689,18 +1698,26 @@ namespace SoftSway
             for (int a = 0; a < active; a++)
             {
                 int kk = _active[a];
-                float reach = CapReach(c.R[kk], k, maxDepth);
+                float reach = CapReach(c.R[kk], k, maxDepth, c.HasAnchor[kk], c.Key[kk] >= SoftFleshDeformer.InsertKeyBase);
                 Vector3 r3 = new Vector3(reach, reach, reach);
-                _capMin = Vector3.Min(_capMin, Vector3.Min(c.A[kk], c.B[kk]) - r3);
-                _capMax = Vector3.Max(_capMax, Vector3.Max(c.A[kk], c.B[kk]) + r3);
+                _aReach[a] = reach;
+                _aMin[a] = Vector3.Min(c.A[kk], c.B[kk]) - r3;
+                _aMax[a] = Vector3.Max(c.A[kk], c.B[kk]) + r3;
+                _capMin = Vector3.Min(_capMin, _aMin[a]);
+                _capMax = Vector3.Max(_capMax, _aMax[a]);
             }
         }
 
         /// <summary>How far from a collider's axis a vertex can still be touched (dent, rim, slap, deep finger).</summary>
-        private static float CapReach(float R, float k, float maxDepth)
+        private static float CapReach(float R, float k, float maxDepth, bool hand, bool insert)
         {
-            return Mathf.Max(R * 4f, R + DeepFinger * k) + maxDepth + 0.01f * k;
+            float slapR = Mathf.Min(R * 4f, R * 2f + 0.03f * k);
+            float reach = insert ? R * InsertFade : Mathf.Max(slapR, R * 1.5f);
+            if (hand) reach = Mathf.Max(reach, R + DeepFinger * k);
+            return reach + maxDepth + 0.005f * k;
         }
+
+        private const float InsertFull = 1.5f, InsertFade = 2.5f; // Insert: skin opens fully within 1.5 radii, none past 2.5
 
         /// <summary>The drawn position of a vertex this frame (all four bones).</summary>
         private bool EnsurePos(int v)
@@ -1770,7 +1787,12 @@ namespace SoftSway
             if (!EnsurePos(v)) return false;
             Vector3 p = _wp[v];
             if (_nActive > 0 && p.x >= _capMin.x && p.y >= _capMin.y && p.z >= _capMin.z &&
-                p.x <= _capMax.x && p.y <= _capMax.y && p.z <= _capMax.z) return true;
+                p.x <= _capMax.x && p.y <= _capMax.y && p.z <= _capMax.z)
+                for (int a = 0; a < _nActive; a++)
+                {
+                    Vector3 lo = _aMin[a], hi = _aMax[a];
+                    if (p.x >= lo.x && p.y >= lo.y && p.z >= lo.z && p.x <= hi.x && p.y <= hi.y && p.z <= hi.z) return true;
+                }
             for (int a = 0; a < _nActiveBox; a++)
             {
                 int b = _activeBox[a];
@@ -1835,6 +1857,8 @@ namespace SoftSway
                 int kk = _active[a];
                 float R = c.R[kk];
                 if (R <= 0f) continue;
+                Vector3 lo = _aMin[a], hi = _aMax[a];
+                if (p.x < lo.x || p.y < lo.y || p.z < lo.z || p.x > hi.x || p.y > hi.y || p.z > hi.z) continue;
                 Vector3 pa = c.A[kk], pb = c.B[kk], vel = c.Vel[kk];
                 if (c.Self[kk] && arm) continue;               // her fingers never press her own hand and arm
                 int part = c.Part[kk];
@@ -1845,7 +1869,7 @@ namespace SoftSway
                 float t = l2 > 1e-12f ? Mathf.Clamp01(Vector3.Dot(p - pa, ab) / l2) : 0f;
                 Vector3 d = p - (pa + ab * t);                  // collider axis -> vertex, world units
                 float dd = d.sqrMagnitude;
-                float reach = CapReach(R, k, maxDepth);
+                float reach = _aReach[a];
                 if (dd > reach * reach) continue;
                 int key = c.Key[kk];
 
@@ -1855,11 +1879,16 @@ namespace SoftSway
                     float dist = Mathf.Sqrt(dd);
                     if (dist < 1e-5f * k) continue;
                     float x = dist / R, f;
-                    if (x <= 2f) f = 1f;
-                    else if (x < 3.5f) { float u = 1f - (x - 2f) / 1.5f; f = u * u * (3f - 2f * u); }
+                    if (x <= InsertFull) f = 1f;
+                    else if (x < InsertFade) { float u = 1f - (x - InsertFull) / (InsertFade - InsertFull); f = u * u * (3f - 2f * u); }
                     else continue;
-                    float amt = Mathf.Min((Mathf.Sqrt(dd + R * R) - dist) * f, R * 1.2f);
-                    if (amt > pushBest) { pushBest = amt; push = d * (amt / dist); }
+                    // The opening stretches sideways along the skin; it never pushes the skin out of the body
+                    // (an item sitting inside the butt would otherwise inflate it).
+                    Vector3 side = d - n * Vector3.Dot(d, n);
+                    float sl = side.magnitude;
+                    if (sl < 1e-5f * k) continue;
+                    float amt = Mathf.Min((Mathf.Sqrt(dd + R * R) - dist) * f, R);
+                    if (amt > pushBest) { pushBest = amt; push = side * (amt / sl); }
                     if (amt > c.Pen[kk]) { c.Pen[kk] = amt; c.HitPoint[kk] = p; }
                     continue;
                 }

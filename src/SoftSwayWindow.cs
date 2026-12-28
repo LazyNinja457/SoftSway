@@ -347,7 +347,17 @@ namespace SoftSway
                 if (GUILayout.Button(new GUIContent("Make collider", "Fit a shape to this item (picked automatically, change it below)."), GUILayout.Width(110f)))
                 {
                     StudioColliders.Entry added = StudioColliders.AddAuto(item);
-                    Flash(added.Shape + " collider added. Tick \"Studio items press in\" on each character that should react.");
+                    // Making a collider means "I want characters to feel this": switch it on for everyone.
+                    int on = 0;
+                    for (int i = 0; i < SoftSwayController.All.Count; i++)
+                    {
+                        SoftSwayController c = SoftSwayController.All[i];
+                        if (c == null || c.Settings == null) continue;
+                        if (!c.Settings.Flesh.TouchEnabled || !c.Settings.Flesh.TouchItems) on++;
+                        c.Settings.Flesh.TouchEnabled = true;
+                        c.Settings.Flesh.TouchItems = true;
+                    }
+                    Flash(added.Shape + " collider added" + (on > 0 ? "; Touch and \"Studio items press in\" turned on for " + on + " character(s)." : "."));
                 }
             }
             else if (GUILayout.Button("Remove", GUILayout.Width(80f)))

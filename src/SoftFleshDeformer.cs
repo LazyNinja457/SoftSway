@@ -89,6 +89,8 @@ namespace SoftSway
             0.06f, 0.06f, 0.048f, 0.048f, 0.05f };
         private const int DanCollider = 15;
         internal const int KeyStride = 128, BodyKeyOffset = 64;
+        internal static int PalmIndexL { get { return 15; } }                 // hand collider index of each palm
+        internal static int PalmIndexR { get { return 15 + 17; } }
         internal const int PressKeyBase = 100000, InsertKeyBase = 200000; // Studio item capsules
         internal const float CreaseDepthTorso = 0.012f; // Butt crease 1.0 = fold pulled in by 1.2% of torso (~5 mm) // collider key = owner * stride + index
 
@@ -1507,7 +1509,9 @@ namespace SoftSway
                 }
                 if (bi < 0) continue;
                 float gap = Mathf.Sqrt(best) - c.R[k]; // < 0: the collider is inside the drawn skin
-                if (gap > torso * 0.1f) continue;      // far away: not interesting
+                int hi = key % SoftFleshDeformer.KeyStride;
+                bool palm = c.IsHand(k) && key != 99999 && (hi == SoftFleshDeformer.PalmIndexL || hi == SoftFleshDeformer.PalmIndexR);
+                if (gap > torso * 0.1f && !palm) continue; // far away: not interesting (palms always listed)
                 string bone = _dom[bi] < _bones.Length && _bones[_dom[bi]] != null ? _bones[_dom[bi]].name : "?";
                 sb.Append("  ").Append(kind).Append(" #").Append(key % SoftFleshDeformer.KeyStride).Append(" r ")
                   .Append((c.R[k] / torso * 100f).ToString("0.0")).Append("%  gap to skin ")

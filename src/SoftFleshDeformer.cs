@@ -124,8 +124,8 @@ namespace SoftSway
         // indexed like BodyA
         internal static readonly int[] SelfMask =
         {
-            M(RThighR, RKneeR, RCalfR, RArmL, RArmR, RForeL, RForeR),                    // thigh L
-            M(RThighL, RKneeL, RCalfL, RArmL, RArmR, RForeL, RForeR),                    // thigh R
+            M(RThighR, RArmL, RArmR, RForeL, RForeR),                                    // thigh L (not the knees: thick thighs meet there)
+            M(RThighL, RArmL, RArmR, RForeL, RForeR),                                    // thigh R
             M(RThighL, RThighR, RKneeR, RCalfR, RButtL, RButtR),                         // calf L (kneeling)
             M(RThighL, RThighR, RKneeL, RCalfL, RButtL, RButtR),                         // calf R
             M(RCalfL, RCalfR),                                                           // butt L (sitting on heels)
@@ -265,7 +265,10 @@ namespace SoftSway
                 Transform a = _bodyA[i];
                 if (a == null || (i == DanCollider && !dan)) continue;
                 Transform b = _bodyB[i];
-                c.Add(a.position, b != null ? b.position : a.position, _bodyFit[i] * scale, owner * KeyStride + BodyKeyOffset + i, false,
+                // Against her own skin a collider only reaches as far as her usual proportions, never the
+                // fitted size of a very thick part (that would swallow the neighbouring limb).
+                float r = selfBody ? Mathf.Min(_bodyFit[i], BodyR[i]) * 0.85f : _bodyFit[i];
+                c.Add(a.position, b != null ? b.position : a.position, r * scale, owner * KeyStride + BodyKeyOffset + i, false,
                       selfBody ? i : -1);
             }
         }
@@ -866,7 +869,7 @@ namespace SoftSway
 
         public string Report(float torso)
         {
-            float pct = torso > 0f ? _lastMaxDent / _meshPerWorld / torso * 100f : 0f;
+            float pct = torso > 0f ? _lastMaxDent / MeshPerWorld() / torso * 100f : 0f;
             return N + " verts, " + LastNear + " colliders near" + (LastNearBoxes > 0 ? " +" + LastNearBoxes + " boxes" : "") +
                    ", " + LastPressed + " verts pressed, deepest " + pct.ToString("0.0") + "% of torso" + (Deformed ? "" : " (asleep)");
         }
@@ -1031,15 +1034,22 @@ namespace SoftSway
             return true;
         }
 
+        private float _mpw = -1f;
+        /// <summary>Mesh units per world unit. Median over all bones: KKABMX may rescale some of them.</summary>
         private float MeshPerWorld()
         {
-            for (int b = 0; b < _bones.Length; b++)
+            if (_mpw > 0f) return _mpw;
+            var all = new List<float>();
+            for (int b = 0; b < _bones.Length && b < _invBind.Length; b++)
             {
-                if (_bones[b] == null || b >= _invBind.Length) continue;
+                if (_bones[b] == null) continue;
                 float m = (_invBind[b] * _bones[b].worldToLocalMatrix).MultiplyVector(Vector3.up).magnitude;
-                if (m > 1e-6f) return m;
+                if (m > 1e-6f) all.Add(m);
             }
-            return 1f;
+            if (all.Count == 0) return 1f;
+            all.Sort();
+            _mpw = all[all.Count / 2];
+            return _mpw;
         }
 
         private Vector3 CreaseAt(int v) { return _hasCrease ? _creaseOff[v] : Vector3.zero; }
@@ -1469,9 +1479,12 @@ namespace SoftSway
                 int key = c.Key[k];
                 string kind = key >= 100000 ? "item" : key == 99999 ? "test" : c.IsHand(k) ? (c.Self[k] ? "own hand" : "hand") : (c.Part[k] >= 0 ? "own body" : "body");
                 float best = float.MaxValue; int bi = -1;
+                int part = c.Part[k];
                 for (int k2 = 0; k2 < _canonCount; k2++)
                 {
                     int v = _canon[k2];
+                    if (c.IsHand(k) && _handSkin[v]) continue; // a hand's distance to the BODY, not to fingers
+                    if (part >= 0 && (_region[v] < 0 || (SoftFleshDeformer.SelfMask[part] & (1 << _region[v])) == 0)) continue;
                     Vector3 q = ClosestOnSegment(c.A[k], c.B[k], bakedWorld[v]);
                     float d = (bakedWorld[v] - q).sqrMagnitude;
                     if (d < best) { best = d; bi = v; }
@@ -1486,7 +1499,9 @@ namespace SoftSway
                 if (prepared)
                 {
                     Vector3 t = ContactTarget(bi, c, dentScale, squish, torso, band);
-                    sb.Append("  dent there ").Append((t.magnitude / mpw / torso * 100f).ToString("0.00")).Append('%');
+                    int sl = _dom[bi] < _boneSlot.Length ? _boneSlot[_dom[bi]] : -1;
+                    float tm = sl >= 0 && _toMesh[sl] > 0f ? _toMesh[sl] : mpw;
+                    sb.Append("  dent there ").Append((t.magnitude / tm / torso * 100f).ToString("0.00")).Append('%');
                     if (c.Self[k] && _handSkin[bi]) sb.Append(" (own hand skin: skipped)");
                     if (_lock[bi] <= 0f) sb.Append(" (seam: locked)");
                 }

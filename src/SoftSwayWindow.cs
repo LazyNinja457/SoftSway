@@ -227,6 +227,8 @@ namespace SoftSway
             changed |= Slider("Squish", "Skin spreads away from a press and bulges up around it (and between grabbing fingers).", ref f.TouchSquish, 0f, 3f, 1f);
             changed |= Slider("Spring back", "How fast the dent recovers. Low = slow and gooey, high = quick and firm.", ref f.TouchRecovery, 0f, 2f, 1f);
             changed |= Toggle(ref f.TouchSelf, " Own hands too", "Also dent from this character's own hands (can trigger while arms rest on the body).");
+            if (f.TouchEnabled && !f.TouchSelf && SoftSwayController.All.Count <= 1)
+                GUILayout.Label("Only one character here: tick \"Own hands too\" so her hands can squish her skin.", _small);
             GUI.enabled = _selected.Settings.Enabled;
 
             GUILayout.Label(B("Face Wobble"), _header);
@@ -276,6 +278,15 @@ namespace SoftSway
             }
 
             if (StudioAPI.InsideStudio) DrawStudioItems();
+
+            GUILayout.BeginHorizontal();
+            ColliderGizmos.ShowItems = GUILayout.Toggle(ColliderGizmos.ShowItems, new GUIContent(" Show item colliders",
+                "Green outlines of Studio item colliders while this window is open."));
+            ColliderGizmos.ShowBodies = GUILayout.Toggle(ColliderGizmos.ShowBodies, new GUIContent(" Show body colliders",
+                "Yellow = hands, blue = body parts."));
+            GUILayout.EndHorizontal();
+            ColliderGizmos.ShowAlways = GUILayout.Toggle(ColliderGizmos.ShowAlways, new GUIContent(" Always show (even with this window closed)",
+                "Keep the outlines visible while you pose. Turn off before taking screenshots or renders."));
 
             SoftFleshDeformer d = _selected.Flesh;
             string state = d == null || !d.HasClones ? "not in use"

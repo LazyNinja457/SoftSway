@@ -59,7 +59,7 @@ namespace SoftSway
                                                     "cf_j_index03_R", "cf_j_middle03_R", "cf_j_thumb03_R", "cf_j_hand_R" };
         private static readonly string[] HandB = { null, null, null, "cf_j_middle01_L", null, null, null, "cf_j_middle01_R" };
         private static readonly float[] HandT = { 0f, 0f, 0f, 0.55f, 0f, 0f, 0f, 0.55f };
-        private static readonly float[] HandR = { 0.035f, 0.035f, 0.038f, 0.09f, 0.035f, 0.035f, 0.038f, 0.09f };
+        private static readonly float[] HandR = { 0.048f, 0.048f, 0.05f, 0.11f, 0.048f, 0.048f, 0.05f, 0.11f };
 
         private static readonly string[] BodyA = { "cf_j_thigh00_L", "cf_j_thigh00_R", "cf_j_leg01_L", "cf_j_leg01_R",
             "cf_d_siri01_L", "cf_d_siri01_R", "cf_j_waist01", "cf_j_spine01", "cf_j_spine02", "cf_j_bust02_L", "cf_j_bust02_R",
@@ -124,7 +124,7 @@ namespace SoftSway
         }
 
         /// <summary>Adds this character's colliders (hands, and optionally the body) to a shared list.</summary>
-        public void CollectColliders(Contacts c, int owner, bool hands, bool bodies)
+        public void CollectColliders(Contacts c, int owner, bool hands, bool bodies, bool self)
         {
             float scale = BodyScale;
             if (hands)
@@ -134,7 +134,7 @@ namespace SoftSway
                     if (a == null) continue;
                     Transform b = _handB[i];
                     Vector3 p = b == null ? a.position : Vector3.LerpUnclamped(a.position, b.position, HandT[i]);
-                    c.Add(p, p, HandR[i] * scale, owner * 64 + i);
+                    c.Add(p, p, HandR[i] * scale, owner * 64 + i, self);
                 }
             if (!bodies) return;
             bool dan = false;
@@ -145,7 +145,7 @@ namespace SoftSway
                 Transform a = _bodyA[i];
                 if (a == null || (i == DanCollider && !dan)) continue;
                 Transform b = _bodyB[i];
-                c.Add(a.position, b != null ? b.position : a.position, BodyR[i] * scale, owner * 64 + 16 + i);
+                c.Add(a.position, b != null ? b.position : a.position, BodyR[i] * scale, owner * 64 + 16 + i, false);
             }
         }
 
@@ -210,41 +210,54 @@ namespace SoftSway
         /// </summary>
         private void Ripple(SoftSwayController self, FleshSettings s, float scale, bool limbs, bool face)
         {
-            float minSpeed = scale * 0.8f;   // torso lengths per second
-            float reach = scale * 0.45f;
+            float minSpeed = scale * 0.6f;   // torso lengths per second
+            float minRate = scale * 0.25f;   // pushing deeper this fast also counts as a hit
             for (int i = 0; i < _c.Count; i++)
             {
-                if (_c.Pen[i] <= 0f || !_c.CanFire(i)) continue;
-                Vector3 v = _c.Vel[i];
-                float speed = v.magnitude;
-                if (speed < minSpeed) continue;
-                if (speed > scale * 8f) v *= scale * 8f / speed; // clamp teleports / snapping animations
+                float speed = _c.Impact(i, minSpeed, minRate);
+                if (speed <= 0f) continue;
                 _c.Fired(i);
-
-                Vector3 at = (_c.A[i] + _c.B[i]) * 0.5f;
-                float k = 0.30f * s.RippleAmount;
-                for (int g = 0; g < SpringCount; g++)
-                {
-                    if (!SpringOn(g, limbs, face, true) || _springs[g].Anchor == null) continue;
-                    float d = (_springs[g].Anchor.position - at).magnitude / reach;
-                    _springs[g].Kick(v * (k * Mathf.Exp(-d * d)));
-                }
-                if (self != null)
-                {
-                    float kb = 0.010f * s.RippleAmount;
-                    if (_bust != null)
-                    {
-                        float d = (_bust.position - at).magnitude / reach;
-                        self.KickChains(true, v * (kb * Mathf.Exp(-d * d)));
-                    }
-                    if (_butt != null)
-                    {
-                        float d = (_butt.position - at).magnitude / reach;
-                        self.KickChains(false, v * (kb * Mathf.Exp(-d * d)));
-                    }
-                }
-                _wake = true;
+                Hit(self, s, scale, limbs, face, _c.HitPoint[i], _c.Vel[i], speed);
             }
+            for (int b = 0; b < _c.BoxCount; b++)
+            {
+                float speed = _c.BoxImpact(b, minSpeed, minRate);
+                if (speed <= 0f) continue;
+                _c.BoxFired(b);
+                Hit(self, s, scale, limbs, face, _c.BoxHitPoint[b], _c.BoxVel[b], speed);
+            }
+        }
+
+        private void Hit(SoftSwayController self, FleshSettings s, float scale, bool limbs, bool face,
+                         Vector3 at, Vector3 vel, float speed)
+        {
+            speed = Mathf.Min(speed, scale * 8f); // clamp snapping animations / teleports
+            // Push the flesh the way the collider moves; without a clear motion, push into the body.
+            Vector3 dir = vel.sqrMagnitude > 1e-8f ? vel.normalized : (_hips != null ? (_hips.position - at).normalized : Vector3.down);
+            Vector3 v = dir * speed;
+            float reach = scale * 0.45f;
+            float k = 0.30f * s.RippleAmount;
+            for (int g = 0; g < SpringCount; g++)
+            {
+                if (!SpringOn(g, limbs, face, true) || _springs[g].Anchor == null) continue;
+                float d = (_springs[g].Anchor.position - at).magnitude / reach;
+                _springs[g].Kick(v * (k * Mathf.Exp(-d * d)));
+            }
+            if (self != null)
+            {
+                float kb = 0.010f * s.RippleAmount;
+                if (_bust != null)
+                {
+                    float d = (_bust.position - at).magnitude / reach;
+                    self.KickChains(true, v * (kb * Mathf.Exp(-d * d)));
+                }
+                if (_butt != null)
+                {
+                    float d = (_butt.position - at).magnitude / reach;
+                    self.KickChains(false, v * (kb * Mathf.Exp(-d * d)));
+                }
+            }
+            _wake = true;
         }
 
         /// <summary>Puts the game's original meshes back and frees the clones.</summary>
@@ -266,14 +279,14 @@ namespace SoftSway
                 bool own = c == self;
                 if (own && !s.TouchSelf) continue;
                 // Never collide with our own body capsules: they sit inside our own skin.
-                c.Flesh.CollectColliders(_c, i, true, s.TouchBodies && !own);
+                c.Flesh.CollectColliders(_c, i, true, s.TouchBodies && !own, own);
             }
 
             if (s.TouchItems && KKAPI.Studio.StudioAPI.InsideStudio)
             {
                 StudioColliders.BuildFrame();
                 for (int i = 0; i < StudioColliders.CapCount; i++)
-                    _c.Add(StudioColliders.CapA[i], StudioColliders.CapB[i], StudioColliders.CapR[i], 100000 + i);
+                    _c.Add(StudioColliders.CapA[i], StudioColliders.CapB[i], StudioColliders.CapR[i], 100000 + i, false);
                 _c.BoxCount = StudioColliders.BoxCount;
             }
         }
@@ -370,11 +383,20 @@ namespace SoftSway
         public readonly float[] Pen = new float[Max];      // deepest penetration this frame (world units)
         public readonly float[] PrevPen = new float[Max];  // ... last frame (matched by key)
         public readonly int[] Key = new int[Max];
+        public readonly bool[] Self = new bool[Max];  // this character's own hands
         public int Count;
+
+        public readonly Vector3[] HitPoint = new Vector3[Max];  // world point of the deepest contact
 
         public readonly float[] BoxPen = new float[StudioColliders.MaxBoxes];
         public readonly float[] BoxPrevPen = new float[StudioColliders.MaxBoxes];
+        public readonly Vector3[] BoxVel = new Vector3[StudioColliders.MaxBoxes];
+        public readonly Vector3[] BoxHitPoint = new Vector3[StudioColliders.MaxBoxes];
         public int BoxCount;
+        private readonly Vector3[] _prevBoxCenter = new Vector3[StudioColliders.MaxBoxes];
+        private readonly float[] _boxCool = new float[StudioColliders.MaxBoxes];
+        private int _prevBoxCount;
+        private float _dt;
 
         private readonly int[] _prevKey = new int[Max];
         private readonly Vector3[] _prevMid = new Vector3[Max];
@@ -389,9 +411,10 @@ namespace SoftSway
             BoxCount = 0;
         }
 
-        public void Add(Vector3 a, Vector3 b, float r, int key)
+        public void Add(Vector3 a, Vector3 b, float r, int key, bool self)
         {
             if (Count >= Max) return;
+            Self[Count] = self;
             A[Count] = a;
             B[Count] = b;
             R[Count] = r;
@@ -422,11 +445,42 @@ namespace SoftSway
                 }
                 Pen[i] = 0f;
             }
-            for (int b = 0; b < BoxCount; b++) BoxPen[b] = 0f;
+            for (int b = 0; b < BoxCount; b++)
+            {
+                BoxPen[b] = 0f;
+                bool known = b < _prevBoxCount;
+                BoxVel[b] = known && dt > 0f ? (StudioColliders.BoxCenter[b] - _prevBoxCenter[b]) / dt : Vector3.zero;
+                if (!known) { BoxPrevPen[b] = 0f; _boxCool[b] = 0f; }
+                else _boxCool[b] = Mathf.Max(0f, _boxCool[b] - dt);
+            }
+            _dt = dt;
         }
 
-        public bool CanFire(int i) { return _cool[i] <= 0f && PrevPen[i] <= R[i] * 0.05f; } // fresh hits only
-        public void Fired(int i) { _cool[i] = 0.18f; }
+        /// <summary>
+        /// A hit worth a ripple: a fresh, fast contact, or a contact that keeps pushing deeper quickly
+        /// (dragging or thrusting into the body). Returns the impact speed, 0 for none.
+        /// </summary>
+        public float Impact(int i, float minSpeed, float minRate)
+        {
+            if (Pen[i] <= 0f || _cool[i] > 0f || _dt <= 0f) return 0f;
+            float speed = Vel[i].magnitude;
+            float rate = (Pen[i] - PrevPen[i]) / _dt;
+            bool fresh = PrevPen[i] <= R[i] * 0.05f && speed >= minSpeed;
+            bool pushing = rate >= minRate;
+            return fresh || pushing ? Mathf.Max(speed, rate) : 0f;
+        }
+
+        public float BoxImpact(int b, float minSpeed, float minRate)
+        {
+            if (BoxPen[b] <= 0f || _boxCool[b] > 0f || _dt <= 0f) return 0f;
+            float speed = BoxVel[b].magnitude;
+            float rate = (BoxPen[b] - BoxPrevPen[b]) / _dt;
+            bool fresh = BoxPrevPen[b] <= 0f && speed >= minSpeed;
+            return fresh || rate >= minRate ? Mathf.Max(speed, rate) : 0f;
+        }
+
+        public void Fired(int i) { _cool[i] = 0.12f; }
+        public void BoxFired(int b) { _boxCool[b] = 0.12f; }
 
         /// <summary>Remember this frame for the next one.</summary>
         public void Commit()
@@ -439,8 +493,13 @@ namespace SoftSway
                 _prevCool[i] = _cool[i];
             }
             _prevCount = Count;
-            for (int b = 0; b < BoxCount; b++) BoxPrevPen[b] = BoxPen[b];
+            for (int b = 0; b < BoxCount; b++)
+            {
+                BoxPrevPen[b] = BoxPen[b];
+                _prevBoxCenter[b] = StudioColliders.BoxCenter[b];
+            }
             for (int b = BoxCount; b < BoxPrevPen.Length; b++) BoxPrevPen[b] = 0f;
+            _prevBoxCount = BoxCount;
         }
     }
 
@@ -555,6 +614,7 @@ namespace SoftSway
         private float[] _slotRadius;
         private int _slotCount;
 
+        private bool[] _handSkin;   // hand / wrist / forearm skin: never dented by its own hand colliders
         private sbyte[] _group;     // spring group per vertex (-1 none)
         private float[] _groupW;
         private readonly int[] _groupBone = new int[SoftFleshDeformer.SpringCount];
@@ -574,7 +634,9 @@ namespace SoftSway
         private float[] _capR, _toMesh;
         private int[] _slotCaps;     // culled list per slot
         private int[] _slotCapCount;
+        private Matrix4x4[] _meshToWorld; // per slot
         private Matrix4x4[] _boxM;   // mesh (slot) space -> box space, world units
+        private Matrix4x4[] _boxInv; // box space -> mesh (slot) space
         private int[] _slotBoxes;
         private int[] _slotBoxCount;
         private readonly int[] _active = new int[SoftFleshDeformer.MaxActive];
@@ -701,12 +763,18 @@ namespace SoftSway
             for (int b = 0; b < boneCount; b++)
                 boneGroup[b] = _bones[b] == null ? -1 : SoftFleshDeformer.SpringOfBone(_bones[b].name);
 
+            var handBone = new bool[boneCount];
+            for (int b = 0; b < boneCount; b++)
+                handBone[b] = _bones[b] != null && IsHandBone(_bones[b].name);
+            _handSkin = new bool[N];
+
             var sums = new float[SoftFleshDeformer.SpringCount];
             for (int i = 0; i < N; i++)
             {
                 if (w == null || w.Length != N) { _dom[i] = 0; _dom2[i] = -1; _domW[i] = 1f; _group[i] = -1; continue; }
                 BoneWeight bw = w[i];
                 TopTwo(bw, out _dom[i], out _dom2[i], out _domW[i]);
+                _handSkin[i] = _dom[i] < boneCount && handBone[_dom[i]];
                 for (int g = 0; g < sums.Length; g++) sums[g] = 0f;
                 AddGroup(sums, boneGroup, bw.boneIndex0, bw.weight0);
                 AddGroup(sums, boneGroup, bw.boneIndex1, bw.weight1);
@@ -776,6 +844,8 @@ namespace SoftSway
             _slotCaps = new int[ca];
             _slotCapCount = new int[sc];
             _boxM = new Matrix4x4[cb];
+            _boxInv = new Matrix4x4[cb];
+            _meshToWorld = new Matrix4x4[sc];
             _slotBoxes = new int[cb];
             _slotBoxCount = new int[sc];
 
@@ -937,6 +1007,8 @@ namespace SoftSway
                 Matrix4x4 m = _invBind[bi] * bone.worldToLocalMatrix;       // world -> mesh
                 float toMesh = m.MultiplyVector(Vector3.up).magnitude;
                 _toMesh[slot] = toMesh;
+                Matrix4x4 meshToWorld = bone.localToWorldMatrix * _bind[bi];
+                _meshToWorld[slot] = meshToWorld;
                 Vector3 sc = _slotCenter[slot];
                 float sr = _slotRadius[slot];
 
@@ -953,13 +1025,13 @@ namespace SoftSway
                 }
 
                 if (activeBoxes == 0) continue;
-                Matrix4x4 meshToWorld = bone.localToWorldMatrix * _bind[bi];
                 int brow = slot * MB;
                 for (int a = 0; a < activeBoxes; a++)
                 {
                     int b = _activeBox[a];
                     Matrix4x4 bm = StudioColliders.BoxWorldToLocal[b] * meshToWorld; // mesh -> box (world units)
                     _boxM[brow + a] = bm;
+                    _boxInv[brow + a] = bm.inverse;
                     float reach = sr / toMesh + band;
                     if (BoxSigned(bm.MultiplyPoint3x4(sc), StudioColliders.BoxHalf[b]) < reach)
                         _slotBoxes[brow + _slotBoxCount[slot]++] = a;
@@ -981,7 +1053,7 @@ namespace SoftSway
             float toMesh = _toMesh[s1];
 
             float dent = 0f, bulge = 0f;
-            Vector3 spread = Vector3.zero;
+            Vector3 spread = Vector3.zero, dentDir = -n;
 
             // ---- capsules (hands, bodies, Studio spheres/capsules)
             int count = _slotCapCount[s1];
@@ -998,27 +1070,37 @@ namespace SoftSway
                     r = r * w1 + _capR[row2 + a] * w2;
                 }
                 if (r <= 0f) continue;
+                int k = _active[a];
+                if (c.Self[k] && _handSkin[v]) continue; // own fingers must not crush their own skin
                 Vector3 centre = ClosestOnSegment(pa, pb, p);
                 Vector3 diff = p - centre;
                 float d2 = diff.sqrMagnitude;
                 float outer = r * BulgeOuter;
                 if (d2 >= outer * outer) continue;
                 float dist = Mathf.Sqrt(d2);
-                int k = _active[a];
 
                 if (dist < r)
                 {
                     float pen = r - dist;                                   // how far inside the collider
                     float penWorld = pen / toMesh;
-                    if (penWorld > c.Pen[k]) c.Pen[k] = penWorld;
+                    if (penWorld > c.Pen[k])
+                    {
+                        c.Pen[k] = penWorld;
+                        c.HitPoint[k] = _meshToWorld[s1].MultiplyPoint3x4(p);
+                    }
                     float t = Mathf.Min(SoftPen(pen, r * SoftEdge), r * DentCap) * dentScale;
                     if (t > dent)
                     {
                         dent = t;
+                        // In front of the skin (a hand, a body pressing on it): dent straight in.
+                        // Inside the body (something pushed in): move the skin out of its way instead.
+                        float front = Mathf.Clamp01(Vector3.Dot(centre - p, n) / r * 2f + 0.5f);
+                        Vector3 away = dist > 1e-6f ? diff / dist : n;
+                        dentDir = Normalized(-n * front + away * (1f - front), -n);
                         // squish: skin slides away from the contact centre across the surface
                         Vector3 tangent = diff - n * Vector3.Dot(diff, n);
                         float tl = tangent.magnitude;
-                        spread = tl > 1e-6f ? tangent * (t * 0.35f * squish / tl) : Vector3.zero;
+                        spread = tl > 1e-6f ? tangent * (t * 0.35f * squish * front / tl) : Vector3.zero;
                     }
                 }
                 else if (squish > 0f)
@@ -1049,9 +1131,24 @@ namespace SoftSway
                     if (sd < 0f)
                     {
                         float pen = -sd;
-                        if (pen > c.BoxPen[b]) c.BoxPen[b] = pen;
+                        if (pen > c.BoxPen[b])
+                        {
+                            c.BoxPen[b] = pen;
+                            c.BoxHitPoint[b] = _meshToWorld[s1].MultiplyPoint3x4(p);
+                        }
                         float t = Mathf.Min(SoftPen(pen, band * 0.25f), cap) * dentScale * toMesh;
-                        if (t > dent) { dent = t; spread = Vector3.zero; }
+                        if (t > dent)
+                        {
+                            dent = t;
+                            spread = Vector3.zero;
+                            Matrix4x4 inv = _boxInv[brow1 + a];
+                            // Same rule as capsules: box in front of the skin -> dent in,
+                            // box inside the body -> push out through the nearest box face.
+                            Vector3 boxCentre = inv.MultiplyPoint3x4(Vector3.zero);
+                            float front = Vector3.Dot(boxCentre - p, n) > 0f ? 1f : 0f;
+                            Vector3 face = inv.MultiplyVector(NearestFace(q, StudioColliders.BoxHalf[b]));
+                            dentDir = front > 0f ? -n : Normalized(face, -n);
+                        }
                     }
                     else if (sd < band && squish > 0f)
                     {
@@ -1062,9 +1159,31 @@ namespace SoftSway
                 }
             }
 
-            if (dent > 0f) return spread - n * dent;
+            if (dent > 0f) return spread + dentDir * dent;
             if (bulge > 0f) return n * Mathf.Min(bulge, torso * 0.03f * toMesh * Mathf.Max(1f, dentScale));
             return Vector3.zero;
+        }
+
+        private static bool IsHandBone(string name)
+        {
+            return name.Contains("hand") || name.Contains("wrist") || name.Contains("forearm") || name.Contains("elbo") ||
+                   name.Contains("index") || name.Contains("middle") || name.Contains("ring") ||
+                   name.Contains("little") || name.Contains("thumb");
+        }
+
+        private static Vector3 Normalized(Vector3 v, Vector3 fallback)
+        {
+            float m = v.magnitude;
+            return m > 1e-6f ? v / m : fallback;
+        }
+
+        /// <summary>Outward normal (box space) of the box face nearest to a point inside it.</summary>
+        private static Vector3 NearestFace(Vector3 q, Vector3 half)
+        {
+            float dx = half.x - Mathf.Abs(q.x), dy = half.y - Mathf.Abs(q.y), dz = half.z - Mathf.Abs(q.z);
+            if (dx <= dy && dx <= dz) return new Vector3(q.x >= 0f ? 1f : -1f, 0f, 0f);
+            if (dy <= dz) return new Vector3(0f, q.y >= 0f ? 1f : -1f, 0f);
+            return new Vector3(0f, 0f, q.z >= 0f ? 1f : -1f);
         }
 
         /// <summary>Penetration with a rounded start, so dents have no hard rim.</summary>

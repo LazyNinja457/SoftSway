@@ -92,7 +92,7 @@ These deform the skin mesh itself, on top of the jiggle bones. Each one is **off
 
 | Option | What it does |
 |---|---|
-| **Touch / Dent** | Fingertips and palms of *other* characters press into the skin, which springs back softly when they let go. *Dent depth* sets how deep; *Spring back* sets how fast it recovers (low = gooey). Tick *Own hands too* if a character should dent themselves. |
+| **Touch / Dent** | Fingertips and palms of *other* characters press into the skin, which springs back softly when they let go. With only one character in the scene, tick *Own hands too* so her own hands squish her skin (her fingers never dent themselves). *Dent depth* sets how deep; *Spring back* sets how fast it recovers (low = gooey). Tick *Own hands too* if a character should dent themselves. |
 | **Bodies collide too** | Other characters' thighs, hips, belly, chest, breasts and arms press in as well, not only their hands. |
 | **Squish** | Pressed skin spreads away from the contact and a soft bulge rises around it. With several fingertips this gives the "grab" look: skin puffs up between the fingers. |
 | **Studio items press in** | Items you marked as colliders flatten the skin when the body rests on or pushes into them (see *Studio item colliders* below). |
@@ -111,6 +111,10 @@ Item shapes can't be detected automatically: the box around a sofa would include
 1. Select an item in the Studio workspace, open the *Soft flesh* tab and click **Make collider**.
 2. Pick **Box** (beds, floors, tables, seats), **Sphere** or **Capsule** (balls, poles, rounded props). Use **Size** to shrink the shape if skin dents before it touches the item.
 3. Tick **Studio items press in** on every character that should react.
+
+**Seeing colliders:** item colliders are drawn as **green outlines** while the Soft Sway window is open. Tick *Show body colliders* to also see every character's colliders (**yellow** = hands, **blue** = body parts), and *Always show* to keep the outlines on with the window closed. Outlines are never saved into renders unless *Always show* is on.
+
+Use **Capsule** for long rounded items: a Box fitted around them includes the base and pushes the skin flat.
 
 Colliders follow the item when it moves, are saved with the scene, and are copied or removed along with the item. Use one collider per flat part: for a sofa, make the seat cushion and the back separate items, or use a box only for the seat.
 

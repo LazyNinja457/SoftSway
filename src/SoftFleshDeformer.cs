@@ -984,18 +984,20 @@ namespace SoftSway
 
         private Vector3[] _accN, _restAccN;
 
-        // per (slot, active collider) in mesh space
-        private Vector3[] _capA, _capB;
-        private float[] _capR, _toMesh;
-        private Vector3[] _capV, _boxV; // collider velocity per slot, mesh units / s
-        private Vector3[] _capW;        // hand colliders: the wrist, per slot
-        private int[] _slotCaps;     // culled list per slot
-        private int[] _slotCapCount;
-        private Matrix4x4[] _meshToWorld; // per slot
-        private Matrix4x4[] _boxM;   // mesh (slot) space -> box space, world units
-        private Matrix4x4[] _boxInv; // box space -> mesh (slot) space
-        private int[] _slotBoxes;
-        private int[] _slotBoxCount;
+        private float[] _toMesh;           // per slot, mesh units per world unit (reports)
+        private Matrix4x4[] _meshToWorld;  // per slot
+        // ---- drawn skin, world space: every vertex skinned with all of its bones, as the game draws it.
+        // Contacts are tested here, so bones scaled unevenly by sliders (very large breasts) cannot
+        // put a finger in the wrong place on the skin.
+        private BoneWeight[] _bw;
+        private Matrix4x4[] _skinM;           // per bone: mesh -> world this frame
+        private Vector3[] _wp, _wn;           // per vertex: drawn position and outward normal (world)
+        private Matrix4x4[] _minv;            // per vertex: world -> mesh (3x3), for writing the dent back
+        private int[] _wpStamp, _wStamp;
+        private int _wFrame;
+        private int _nActive, _nActiveBox;
+        private float _lastTorso = RefTorso;
+        private Vector3 _capMin, _capMax;      // all colliders' reach, world box
         private readonly int[] _active = new int[SoftFleshDeformer.MaxActive];
         private readonly int[] _activeBox = new int[SoftFleshDeformer.MaxBoxes];
 
@@ -1224,6 +1226,10 @@ namespace SoftSway
             for (int i = 0; i < _bind.Length; i++) _invBind[i] = _bind[i].inverse;
 
             BoneWeight[] w = src.boneWeights;
+            _bw = w != null && w.Length == N ? w : null;
+            _skinM = new Matrix4x4[_bones == null ? 0 : _bones.Length];
+            _wp = new Vector3[N]; _wn = new Vector3[N]; _minv = new Matrix4x4[N];
+            _wpStamp = new int[N]; _wStamp = new int[N];
             _dom = new int[N];
             _dom2 = new int[N];
             _domW = new float[N];
@@ -1312,21 +1318,8 @@ namespace SoftSway
                 _slotRadius[s] = sany[s] ? (smax[s] - smin[s]).magnitude * 0.6f + 1e-4f : 0f;
             }
 
-            int ca = sc * SoftFleshDeformer.MaxActive, cb = sc * SoftFleshDeformer.MaxBoxes;
-            _capA = new Vector3[ca];
-            _capB = new Vector3[ca];
-            _capR = new float[ca];
-            _capV = new Vector3[ca];
-            _capW = new Vector3[ca];
-            _boxV = new Vector3[cb];
             _toMesh = new float[sc];
-            _slotCaps = new int[ca];
-            _slotCapCount = new int[sc];
-            _boxM = new Matrix4x4[cb];
-            _boxInv = new Matrix4x4[cb];
             _meshToWorld = new Matrix4x4[sc];
-            _slotBoxes = new int[cb];
-            _slotBoxCount = new int[sc];
 
             // ---- simulation and output buffers
             if (r.name == SoftFleshDeformer.BodyMeshName)
@@ -1396,7 +1389,7 @@ namespace SoftSway
             int active = 0, activeBoxes = 0;
             for (int k = 0; k < c.Count && active < _active.Length; k++)
             {
-                float reach = c.R[k] * 4f + torso * 0.08f;   // slaps reach 4 radii
+                float reach = c.R[k] * 4f + torso * 0.25f;   // slaps reach 4 radii; posed fingers sink deep
                 if (SegmentBoundsSqr(bounds, c.A[k], c.B[k]) < reach * reach) _active[active++] = k;
             }
             float band = torso * BoxBandTorso;
@@ -1418,6 +1411,7 @@ namespace SoftSway
                 return;
             }
 
+            _lastTorso = torso;
             float kScale = torso / RefTorso;
             float maxDepth = Mathf.Min(BaseDepth * dentScale, DepthCap) * kScale;
             bool contacts = (active > 0 || activeBoxes > 0) && maxDepth > 0f;
@@ -1635,55 +1629,120 @@ namespace SoftSway
         {
             _preparedFrame = Time.frameCount;
             RefreshRestIfBlendChanged();
-            const int MA = SoftFleshDeformer.MaxActive, MB = SoftFleshDeformer.MaxBoxes;
+            _wFrame++;
+            if (_wFrame == int.MaxValue) { _wFrame = 1; for (int i = 0; i < N; i++) { _wpStamp[i] = 0; _wStamp[i] = 0; } }
+            for (int b = 0; b < _skinM.Length; b++)
+            {
+                Transform t = _bones[b];
+                _skinM[b] = t != null && b < _bind.Length ? t.localToWorldMatrix * _bind[b] : Matrix4x4.zero;
+            }
             for (int slot = 0; slot < _slotCount; slot++)
             {
-                _slotCapCount[slot] = 0;
-                _slotBoxCount[slot] = 0;
                 int bi = _slotBone[slot];
                 Transform bone = _bones[bi];
-                int row = slot * MA;
-                if (bone == null)
-                {
-                    for (int a = 0; a < active; a++) _capR[row + a] = 0f;
-                    continue;
-                }
-                Matrix4x4 m = _invBind[bi] * bone.worldToLocalMatrix;       // world -> mesh
-                float toMesh = m.MultiplyVector(Vector3.up).magnitude;
-                _toMesh[slot] = toMesh;
-                Matrix4x4 meshToWorld = bone.localToWorldMatrix * _bind[bi];
-                _meshToWorld[slot] = meshToWorld;
-                Vector3 sc = _slotCenter[slot];
-                float sr = _slotRadius[slot];
-
-                for (int a = 0; a < active; a++)
-                {
-                    int k = _active[a];
-                    Vector3 pa = m.MultiplyPoint3x4(c.A[k]), pb = m.MultiplyPoint3x4(c.B[k]);
-                    float r = c.R[k] * toMesh;
-                    _capA[row + a] = pa;
-                    _capB[row + a] = pb;
-                    _capR[row + a] = r;
-                    _capV[row + a] = m.MultiplyVector(c.Vel[k]);
-                    _capW[row + a] = m.MultiplyPoint3x4(c.Anchor[k]);
-                    float reach = r * 4f + (maxDepth * toMesh) + _spacing + sr;
-                    if (SegmentPointSqr(pa, pb, sc) < reach * reach) _slotCaps[row + _slotCapCount[slot]++] = a;
-                }
-
-                if (activeBoxes == 0) continue;
-                int brow = slot * MB;
-                for (int a = 0; a < activeBoxes; a++)
-                {
-                    int b = _activeBox[a];
-                    Matrix4x4 bm = StudioColliders.BoxWorldToLocal[b] * meshToWorld; // mesh -> box (world units)
-                    _boxM[brow + a] = bm;
-                    _boxInv[brow + a] = bm.inverse;
-                    _boxV[brow + a] = m.MultiplyVector(c.BoxVel[b]);
-                    float reach = sr / toMesh + band;
-                    if (BoxSigned(bm.MultiplyPoint3x4(sc), StudioColliders.BoxHalf[b]) < reach)
-                        _slotBoxes[brow + _slotBoxCount[slot]++] = a;
-                }
+                if (bone == null) continue;
+                Matrix4x4 m = _invBind[bi] * bone.worldToLocalMatrix;
+                _toMesh[slot] = m.MultiplyVector(Vector3.up).magnitude;   // only for reports (mesh units per world unit)
+                _meshToWorld[slot] = bone.localToWorldMatrix * _bind[bi];
             }
+
+            _nActive = active;
+            _nActiveBox = activeBoxes;
+            float k = _lastTorso / RefTorso;
+            _capMin = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
+            _capMax = -_capMin;
+            for (int a = 0; a < active; a++)
+            {
+                int kk = _active[a];
+                float reach = CapReach(c.R[kk], k, maxDepth);
+                Vector3 r3 = new Vector3(reach, reach, reach);
+                _capMin = Vector3.Min(_capMin, Vector3.Min(c.A[kk], c.B[kk]) - r3);
+                _capMax = Vector3.Max(_capMax, Vector3.Max(c.A[kk], c.B[kk]) + r3);
+            }
+        }
+
+        /// <summary>How far from a collider's axis a vertex can still be touched (dent, rim, slap, deep finger).</summary>
+        private static float CapReach(float R, float k, float maxDepth)
+        {
+            return Mathf.Max(R * 4f, R + DeepFinger * k) + maxDepth + 0.01f * k;
+        }
+
+        /// <summary>The drawn position of a vertex this frame (all four bones).</summary>
+        private bool EnsurePos(int v)
+        {
+            if (_wpStamp[v] == _wFrame) return _vtm[v] > 0f;
+            _wpStamp[v] = _wFrame;
+            _vtm[v] = 0f;
+            if (_bw == null) return false;
+            BoneWeight w = _bw[v];
+            Matrix4x4 m = Matrix4x4.zero;
+            float tot = 0f;
+            Blend(ref m, w.boneIndex0, w.weight0, ref tot);
+            Blend(ref m, w.boneIndex1, w.weight1, ref tot);
+            Blend(ref m, w.boneIndex2, w.weight2, ref tot);
+            Blend(ref m, w.boneIndex3, w.weight3, ref tot);
+            if (tot < 0.5f) return false;
+            _minv[v] = m;  // forward matrix for now; EnsureFull inverts it
+            _wp[v] = m.MultiplyPoint3x4(_rest[v]);
+            _vtm[v] = 1f; // valid; real value in EnsureFull
+            _wStamp[v] = 0;
+            return true;
+        }
+
+        private void Blend(ref Matrix4x4 m, int b, float w, ref float tot)
+        {
+            if (w <= 0f || b < 0 || b >= _skinM.Length) return;
+            Matrix4x4 s = _skinM[b];
+            if (s.m33 == 0f) return; // bone missing
+            m.m00 += s.m00 * w; m.m01 += s.m01 * w; m.m02 += s.m02 * w; m.m03 += s.m03 * w;
+            m.m10 += s.m10 * w; m.m11 += s.m11 * w; m.m12 += s.m12 * w; m.m13 += s.m13 * w;
+            m.m20 += s.m20 * w; m.m21 += s.m21 * w; m.m22 += s.m22 * w; m.m23 += s.m23 * w;
+            tot += w;
+        }
+
+        /// <summary>Drawn position, outward normal, world->mesh matrix and mesh units per world unit.</summary>
+        private bool EnsureFull(int v)
+        {
+            if (!EnsurePos(v)) return false;
+            if (_wStamp[v] == _wFrame) return true;
+            _wStamp[v] = _wFrame;
+            Matrix4x4 m = _minv[v];
+            float a = m.m00, b = m.m01, c = m.m02, d = m.m10, e = m.m11, f = m.m12, g = m.m20, h = m.m21, i = m.m22;
+            float A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
+            float det = a * A + b * B + c * C;
+            if (Mathf.Abs(det) < 1e-12f) { _vtm[v] = 0f; _wpStamp[v] = _wFrame; return false; }
+            float id = 1f / det;
+            Matrix4x4 inv = Matrix4x4.zero;
+            inv.m00 = A * id; inv.m01 = -(b * i - c * h) * id; inv.m02 = (b * f - c * e) * id;
+            inv.m10 = B * id; inv.m11 = (a * i - c * g) * id;  inv.m12 = -(a * f - c * d) * id;
+            inv.m20 = C * id; inv.m21 = -(a * h - b * g) * id; inv.m22 = (a * e - b * d) * id;
+            inv.m33 = 1f;
+            _minv[v] = inv;
+            Vector3 n = _weldN[v];
+            // normals go through the inverse transpose
+            Vector3 wn = new Vector3(inv.m00 * n.x + inv.m10 * n.y + inv.m20 * n.z,
+                                     inv.m01 * n.x + inv.m11 * n.y + inv.m21 * n.z,
+                                     inv.m02 * n.x + inv.m12 * n.y + inv.m22 * n.z);
+            float l = wn.magnitude;
+            _wn[v] = l > 1e-12f ? wn / l : Vector3.up;
+            _vtm[v] = Mathf.Pow(Mathf.Abs(id), 1f / 3f); // mesh units per world unit (average)
+            return true;
+        }
+
+        /// <summary>Any collider or box close enough to this vertex's drawn position to matter.</summary>
+        private bool NearAny(int v, Contacts c, float band)
+        {
+            if (!EnsurePos(v)) return false;
+            Vector3 p = _wp[v];
+            if (_nActive > 0 && p.x >= _capMin.x && p.y >= _capMin.y && p.z >= _capMin.z &&
+                p.x <= _capMax.x && p.y <= _capMax.y && p.z <= _capMax.z) return true;
+            for (int a = 0; a < _nActiveBox; a++)
+            {
+                int b = _activeBox[a];
+                float r = StudioColliders.BoxRadius[b] + band;
+                if ((p - StudioColliders.BoxCenter[b]).sqrMagnitude < r * r) return true;
+            }
+            return false;
         }
 
         /// <summary>Welded neighbour lists and the average edge length at every vertex (once per clone).</summary>
@@ -1726,40 +1785,22 @@ namespace SoftSway
         {
             imp = 0f;
             push = Vector3.zero;
-            const int MA = SoftFleshDeformer.MaxActive, MB = SoftFleshDeformer.MaxBoxes;
-            int s1 = _dom[v] < _boneSlot.Length ? _boneSlot[_dom[v]] : -1;
-            if (s1 < 0) return 0f;
-            int s2 = _dom2[v] >= 0 && _dom2[v] < _boneSlot.Length ? _boneSlot[_dom2[v]] : -1;
-            float w1 = _domW[v], w2 = 1f - w1;
-            int row1 = s1 * MA, row2 = s2 * MA;
-            float tm = _vtm[v];
-            if (tm <= 0f) return 0f;
-            float inv = 1f / tm;
-            Vector3 p = _rest[v];
-            Vector3 n = _weldN[v];
+            if (!EnsureFull(v)) return 0f;
+            Vector3 p = _wp[v];                             // drawn position, world
+            Vector3 n = _wn[v];                             // drawn outward normal, world
             bool arm = _handSkin[v];
             float k = torso / RefTorso;
             float margin = 0.0015f * k, vSlap = 0.5f * k;
-            float e = _edge[v] * inv;                       // vertex spacing here, world units
+            float e = _edge[v] / _vtm[v];                   // vertex spacing here, world units
 
             float press4 = 0f, bulge4 = 0f, gap = float.MaxValue, pushBest = 0f;
 
-            int count = _slotCapCount[s1];
-            for (int j = 0; j < count; j++)
+            for (int a = 0; a < _nActive; a++)
             {
-                int a = _slotCaps[row1 + j];
-                Vector3 pa = _capA[row1 + a], pb = _capB[row1 + a], vel = _capV[row1 + a];
-                float r = _capR[row1 + a];
-                if (s2 >= 0 && _capR[row2 + a] > 0f)
-                {
-                    // Inverse of linear blend skinning, top two bones.
-                    pa = pa * w1 + _capA[row2 + a] * w2;
-                    pb = pb * w1 + _capB[row2 + a] * w2;
-                    vel = vel * w1 + _capV[row2 + a] * w2;
-                    r = r * w1 + _capR[row2 + a] * w2;
-                }
-                if (r <= 0f) continue;
                 int kk = _active[a];
+                float R = c.R[kk];
+                if (R <= 0f) continue;
+                Vector3 pa = c.A[kk], pb = c.B[kk], vel = c.Vel[kk];
                 if (c.Self[kk] && arm) continue;               // her fingers never press her own hand and arm
                 int part = c.Part[kk];
                 if (part >= 0 && (_region[v] < 0 || (SoftFleshDeformer.SelfMask[part] & (1 << _region[v])) == 0)) continue;
@@ -1767,9 +1808,10 @@ namespace SoftSway
                 Vector3 ab = pb - pa;
                 float l2 = ab.sqrMagnitude;
                 float t = l2 > 1e-12f ? Mathf.Clamp01(Vector3.Dot(p - pa, ab) / l2) : 0f;
-                Vector3 d = (p - (pa + ab * t)) * inv;          // collider axis -> vertex, world units
-                float R = r * inv;
+                Vector3 d = p - (pa + ab * t);                  // collider axis -> vertex, world units
                 float dd = d.sqrMagnitude;
+                float reach = CapReach(R, k, maxDepth);
+                if (dd > reach * reach) continue;
                 int key = c.Key[kk];
 
                 if (key >= SoftFleshDeformer.InsertKeyBase)
@@ -1782,8 +1824,8 @@ namespace SoftSway
                     else if (x < 3.5f) { float u = 1f - (x - 2f) / 1.5f; f = u * u * (3f - 2f * u); }
                     else continue;
                     float amt = Mathf.Min((Mathf.Sqrt(dd + R * R) - dist) * f, R * 1.2f);
-                    if (amt > pushBest) { pushBest = amt; push = d * (amt / dist * tm); }
-                    if (amt > c.Pen[kk]) { c.Pen[kk] = amt; c.HitPoint[kk] = _meshToWorld[s1].MultiplyPoint3x4(p); }
+                    if (amt > pushBest) { pushBest = amt; push = d * (amt / dist); }
+                    if (amt > c.Pen[kk]) { c.Pen[kk] = amt; c.HitPoint[kk] = p; }
                     continue;
                 }
 
@@ -1797,14 +1839,13 @@ namespace SoftSway
                 if (anchored && h >= R)
                 {
                     // only where the finger went in: skin on the line from the wrist through the finger
-                    Vector3 w = _capW[row1 + a];
-                    if (s2 >= 0 && _capR[row2 + a] > 0f) w = w * w1 + _capW[row2 + a] * w2;
+                    Vector3 w = c.Anchor[kk];
                     if (Vector3.Dot(w - p, n) > 0f)
                     {
                         Vector3 wb = pb - w;
                         float wl2 = wb.sqrMagnitude;
                         float wt = wl2 > 1e-12f ? Mathf.Clamp01(Vector3.Dot(p - w, wb) / wl2) : 0f;
-                        float entry = (p - (w + wb * wt)).magnitude * inv;
+                        float entry = (p - (w + wb * wt)).magnitude;
                         deepOk = entry < R * 1.5f;
                     }
                 }
@@ -1818,7 +1859,7 @@ namespace SoftSway
                 float slapR = Mathf.Min(R * 4f, R * 2f + 0.03f * k);  // a big item slaps its footprint, not half the body
                 if (!selfPart && !arm && slap > 0f && lat < slapR)
                 {
-                    float vn = -Vector3.Dot(vel, n) * inv;      // speed into the skin
+                    float vn = -Vector3.Dot(vel, n);            // speed into the skin
                     if (vn > vSlap)
                     {
                         float f = 1f - lat / slapR;
@@ -1843,7 +1884,7 @@ namespace SoftSway
                             if (pen > cap) pen = cap;
                             float q = pen * pen;
                             press4 += q * q;
-                            if (pen > c.Pen[kk]) { c.Pen[kk] = pen; c.HitPoint[kk] = _meshToWorld[s1].MultiplyPoint3x4(p); }
+                            if (pen > c.Pen[kk]) { c.Pen[kk] = pen; c.HitPoint[kk] = p; }
                         }
                     }
                 }
@@ -1872,18 +1913,16 @@ namespace SoftSway
             }
 
             // ---- Studio boxes (beds, floors)
-            int boxes = _slotBoxCount[s1];
-            if (boxes > 0)
+            if (_nActiveBox > 0)
             {
-                int brow1 = s1 * MB, brow2 = s2 * MB;
                 float band = torso * BoxBandTorso;
-                for (int j = 0; j < boxes; j++)
+                for (int a = 0; a < _nActiveBox; a++)
                 {
-                    int a = _slotBoxes[brow1 + j];
                     int b = _activeBox[a];
-                    Vector3 q = _boxM[brow1 + a].MultiplyPoint3x4(p);
-                    Vector3 vel = _boxV[brow1 + a];
-                    if (s2 >= 0) { q = q * w1 + _boxM[brow2 + a].MultiplyPoint3x4(p) * w2; vel = vel * w1 + _boxV[brow2 + a] * w2; }
+                    float br = StudioColliders.BoxRadius[b] + band;
+                    if ((p - StudioColliders.BoxCenter[b]).sqrMagnitude > br * br) continue;
+                    Vector3 q = StudioColliders.BoxWorldToLocal[b].MultiplyPoint3x4(p);
+                    Vector3 vel = c.BoxVel[b];
                     float sd = BoxSigned(q, StudioColliders.BoxHalf[b]);     // world units, < 0 inside
                     if (sd < gap) gap = sd;
                     if (sd < 0f)
@@ -1891,7 +1930,7 @@ namespace SoftSway
                         float pen = Mathf.Min(-sd, maxDepth);
                         float q2 = pen * pen;
                         press4 += q2 * q2;
-                        if (-sd > c.BoxPen[b]) { c.BoxPen[b] = -sd; c.BoxHitPoint[b] = _meshToWorld[s1].MultiplyPoint3x4(p); }
+                        if (-sd > c.BoxPen[b]) { c.BoxPen[b] = -sd; c.BoxHitPoint[b] = p; }
                     }
                     else if (sd < band * 0.5f && bulgeAmt > 0f && c.BoxPrevPen[b] > 0f)
                     {
@@ -1902,7 +1941,7 @@ namespace SoftSway
                     }
                     if (sd < band && slap > 0f && !arm)
                     {
-                        float vn = -Vector3.Dot(vel, n) * inv;
+                        float vn = -Vector3.Dot(vel, n);
                         if (vn > vSlap)
                         {
                             float f = 1f - Mathf.Max(sd, 0f) / band;
@@ -1924,15 +1963,9 @@ namespace SoftSway
             return target;
         }
 
-        private bool SlotNear(int v)
-        {
-            int s1 = _dom[v] < _boneSlot.Length ? _boneSlot[_dom[v]] : -1;
-            return s1 >= 0 && (_slotCapCount[s1] > 0 || _slotBoxCount[s1] > 0);
-        }
-
         private void AddSim(int v)
         {
-            if (_simStamp[v] == _stamp || _lock[v] <= 0f) return;
+            if (_simStamp[v] == _stamp || _lock[v] <= 0f || !EnsureFull(v)) return;
             _simStamp[v] = _stamp;
             _sim[_simCount++] = v;
         }
@@ -1949,17 +1982,6 @@ namespace SoftSway
             _stamp++;
             _simCount = 0;
 
-            // mesh units per world unit at every vertex (bones scaled by sliders / KKABMX differ)
-            for (int q = 0; q < _canonCount; q++)
-            {
-                int v = _canon[q];
-                int s1 = _dom[v] < _boneSlot.Length ? _boneSlot[_dom[v]] : -1;
-                int s2 = _dom2[v] >= 0 && _dom2[v] < _boneSlot.Length ? _boneSlot[_dom2[v]] : -1;
-                float t1 = s1 >= 0 ? _toMesh[s1] : 0f;
-                float t2 = s2 >= 0 ? _toMesh[s2] : t1;
-                _vtm[v] = t1 > 0f ? (t2 > 0f ? t1 * _domW[v] + t2 * (1f - _domW[v]) : t1) : 0f;
-            }
-
             // recent slaps fade
             for (int i = 0; i < _impS.Length; i++) _impS[i] *= Mathf.Exp(-3f * dt);
 
@@ -1969,7 +1991,7 @@ namespace SoftSway
             for (int q = 0; q < _canonCount; q++)
             {
                 int v = _canon[q];
-                if (_lock[v] <= 0f || _vtm[v] <= 0f)
+                if (_lock[v] <= 0f)
                 {
                     _sd[v] = 0f; _sv[v] = 0f; _st[v] = 0f; _eng[v] = false; _hold[v] = 0;
                     _pushT[v] = Vector3.zero; _pushB[v] = Vector3.zero;
@@ -1977,7 +1999,7 @@ namespace SoftSway
                 }
                 float imp = 0f;
                 Vector3 push = Vector3.zero;
-                float tgt = contacts && SlotNear(v) ? PressTarget(v, c, maxDepth, bulgeAmt, slap, torso, out imp, out push) : 0f;
+                float tgt = contacts && NearAny(v, c, torso * BoxBandTorso) ? PressTarget(v, c, maxDepth, bulgeAmt, slap, torso, out imp, out push) : 0f;
                 float prev = _st[v];
                 if (prev != 0f && tgt != 0f)
                 {
@@ -2011,7 +2033,7 @@ namespace SoftSway
             {
                 int slot = 0;
                 for (int i = 1; i < _impS.Length; i++) if (_impS[i] < _impS[slot]) slot = i;
-                _impP[slot] = _rest[bestV];
+                _impP[slot] = _wp[bestV];
                 _impS[slot] = Mathf.Min(1f, bestImp / kScale);
             }
             if (_simCount == 0) return;
@@ -2044,7 +2066,7 @@ namespace SoftSway
                     for (int m = 0; m < _impS.Length; m++)
                     {
                         if (_impS[m] <= 0.02f) continue;
-                        float d2 = (_rest[v] - _impP[m]).sqrMagnitude / (_vtm[v] * _vtm[v]) / impR2;
+                        float d2 = (_wp[v] - _impP[m]).sqrMagnitude / impR2;
                         soft += _impS[m] / (1f + d2 * d2);
                     }
                 _soft[v] = Mathf.Min(soft * SlapSoften, 1f);
@@ -2100,7 +2122,7 @@ namespace SoftSway
             {
                 int v = _sim[i];
                 Vector3 pb = _pushB[v] + (_pushT[v] - _pushB[v]) * pushRate;
-                float pbw = pb.magnitude / _vtm[v];
+                float pbw = pb.magnitude;
                 if (pbw < pushEps && _pushT[v].sqrMagnitude == 0f) { pb = Vector3.zero; pbw = 0f; }
                 _pushB[v] = pb;
                 float u = _sd[v];
@@ -2154,7 +2176,7 @@ namespace SoftSway
                     if (rd < floor) rd = floor;
                 }
                 float lw = _lock[v];
-                _dentOut[v] = (_weldN[v] * (-rd * _vtm[v]) + _pushB[v]) * lw;
+                _dentOut[v] = _minv[v].MultiplyVector(_wn[v] * -rd + _pushB[v]) * lw;  // drawn normal, back to mesh space
                 float m = Mathf.Abs(rd) * _vtm[v];
                 if (m > maxDent) maxDent = m;
             }

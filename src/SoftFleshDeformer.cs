@@ -581,14 +581,18 @@ namespace SoftSway
         private static SkinnedMeshRenderer FindRenderer(GameObject root, string name)
         {
             if (root == null) return null;
+            // An uncensor can leave more than one renderer with this name: deform the one that is drawn.
             SkinnedMeshRenderer[] all = root.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+            SkinnedMeshRenderer best = null;
+            int bestScore = -1;
             for (int i = 0; i < all.Length; i++)
             {
                 SkinnedMeshRenderer r = all[i];
-                if (r == null || r.name != name || IsNeverDeform(r.name)) continue;
-                return r;
+                if (r == null || r.name != name || IsNeverDeform(r.name) || r.sharedMesh == null) continue;
+                int score = (r.gameObject.activeInHierarchy ? 4 : 0) + (r.enabled ? 2 : 0) + (r.isVisible ? 1 : 0);
+                if (score > bestScore) { best = r; bestScore = score; }
             }
-            return null;
+            return best;
         }
 
         internal static bool IsNeverDeform(string name)
@@ -925,7 +929,7 @@ namespace SoftSway
         private Vector3[] _dV, _dN, _dT;
         private bool _restDirty = true;
 
-        public bool Valid { get { return _r != null && _clone != null && _r.sharedMesh == _clone; } }
+        public bool Valid { get { return _r != null && _clone != null && _r.sharedMesh == _clone && _r.gameObject.activeInHierarchy && _r.enabled; } }
 
         public static FleshMesh Create(SkinnedMeshRenderer r, FleshSpring[] springs)
         {
@@ -1406,7 +1410,13 @@ namespace SoftSway
         public string Diagnose(Contacts c, float dentScale, float squish, float torso)
         {
             var sb = new System.Text.StringBuilder();
-            sb.Append(_r.name).Append(": ").Append(N).Append(" verts, mesh ").Append(Valid ? "is ours" : "REPLACED by something else")
+            int twins = 0;
+            Transform top = _r.transform.root;
+            foreach (SkinnedMeshRenderer o in top.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+                if (o != null && o != _r && o.name == _r.name) twins++;
+            sb.Append(_r.name).Append(": active ").Append(_r.gameObject.activeInHierarchy).Append(", enabled ").Append(_r.enabled)
+              .Append(", on screen ").Append(_r.isVisible).Append(", other renderers with this name ").Append(twins).Append('\n');
+            sb.Append("  ").Append(N).Append(" verts, mesh ").Append(_r.sharedMesh == _clone ? "is ours" : "REPLACED by something else (" + (_r.sharedMesh != null ? _r.sharedMesh.name : "none") + ")")
               .Append(", spacing ").Append((_spacing / Mathf.Max(MeshPerWorld(), 1e-6f) / torso * 100f).ToString("0.0")).Append("% torso")
               .Append(", mesh/world ").Append(MeshPerWorld().ToString("0.###")).Append('\n');
 

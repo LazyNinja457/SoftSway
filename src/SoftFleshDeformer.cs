@@ -89,6 +89,7 @@ namespace SoftSway
             0.06f, 0.06f, 0.048f, 0.048f, 0.05f };
         private const int DanCollider = 15;
         internal const int KeyStride = 128, BodyKeyOffset = 64;
+        internal const int PressKeyBase = 100000, InsertKeyBase = 200000; // Studio item capsules
         internal const float CreaseDepthTorso = 0.012f; // Butt crease 1.0 = fold pulled in by 1.2% of torso (~5 mm) // collider key = owner * stride + index
 
         // Skin bones whose vertices each body collider is fitted to (so the capsule matches this body).
@@ -540,7 +541,8 @@ namespace SoftSway
             {
                 StudioColliders.BuildFrame();
                 for (int i = 0; i < StudioColliders.CapCount; i++)
-                    _c.Add(StudioColliders.CapA[i], StudioColliders.CapB[i], StudioColliders.CapR[i], 100000 + i, false);
+                    _c.Add(StudioColliders.CapA[i], StudioColliders.CapB[i], StudioColliders.CapR[i],
+                           (StudioColliders.CapInsert[i] ? InsertKeyBase : PressKeyBase) + i, false);
                 _c.BoxCount = StudioColliders.BoxCount;
             }
         }
@@ -675,6 +677,13 @@ namespace SoftSway
         {
             int key = Key[k];
             return key >= 0 && key < 100000 && key % SoftFleshDeformer.KeyStride < SoftFleshDeformer.BodyKeyOffset;
+        }
+
+        /// <summary>Presses straight in and holds the skin it caught: hands, and Studio items in Press mode.</summary>
+        public bool IsPresser(int k)
+        {
+            int key = Key[k];
+            return IsHand(k) || (key >= SoftFleshDeformer.PressKeyBase && key < SoftFleshDeformer.InsertKeyBase);
         }
 
         public void Add(Vector3 a, Vector3 b, float r, int key, bool self, int part = -1)
@@ -909,6 +918,10 @@ namespace SoftSway
         private readonly bool[] _groupLive = new bool[SoftFleshDeformer.SpringCount];
 
         private Vector3[] _dent, _dentVel;   // per-vertex dent displacement (mesh space) and its velocity
+        // A finger that has caught this skin keeps holding it down however deep it sinks, until it slides off
+        // sideways. Without this a posed grab (fingers buried in the breast) lets the skin pop back up.
+        private bool[] _engaged;
+        private bool _handHit;               // set by ContactTarget: a hand pressed this vertex
         private Vector3[] _disp;
         private int _liveDents;
         private bool _normalsDirty;
@@ -1260,6 +1273,7 @@ namespace SoftSway
             _rest = (Vector3[])_base.Clone();
             _dent = new Vector3[N];
             _dentVel = new Vector3[N];
+            _engaged = new bool[N];
             _disp = new Vector3[N];
             _accN = new Vector3[N];
             _restAccN = new Vector3[N];
@@ -1357,7 +1371,9 @@ namespace SoftSway
                 Vector3 x = _dent[v], vel = _dentVel[v];
                 if (contacts || x.sqrMagnitude > 0f || vel.sqrMagnitude > 0f)
                 {
+                    _handHit = false;
                     Vector3 target = contacts ? ContactTarget(v, c, dentScale, squish, torso, band) * lockW : Vector3.zero;
+                    _engaged[v] = _handHit;
 
                     if (target.sqrMagnitude >= x.sqrMagnitude && target.sqrMagnitude > 0f)
                     {
@@ -1603,6 +1619,7 @@ namespace SoftSway
                 float d2 = diff.sqrMagnitude;
                 bool selfPart = part >= 0;
                 bool hand = c.IsHand(k);
+                bool presser = c.IsPresser(k);
                 float sp = Mathf.Min(_spacing, torso * toMesh * 0.06f);  // never trust a weird mesh beyond 6% of torso
                 float foot = selfPart ? r : r + Mathf.Min(sp * FootprintSpacings, Mathf.Max(r * 1.5f, sp)); // pressed patch
                 float ring = selfPart ? 0f : Mathf.Max(r * (BulgeOuter - 1f), sp * 1.5f);
@@ -1617,7 +1634,10 @@ namespace SoftSway
                 float footPen = 0f;
                 // Only skin facing the collider. A finger that has sunk into the skin (posed into the breast)
                 // pushes the skin under it down too, but only close to the finger, never on the far side.
-                if (!selfPart && lateral < foot && (above > 0f || (hand && above > -r && dist < foot + r)))
+                // above < 0: the finger's centre line is below this skin. Catch it when the finger is still
+                // shallow; once caught (engaged) keep holding it down to the deepest a dent can go.
+                bool handOk = presser && (above > -r * 1.2f || (_engaged[v] && above > -(r + torso * toMesh * MaxDentTorso * 1.5f)));
+                if (!selfPart && lateral < foot && (above > 0f || handOk))
                 {
                     float x = lateral / foot;
                     float fall = (1f - x * x);
@@ -1627,6 +1647,7 @@ namespace SoftSway
 
                 if (inside > 0f || footPen > 0f)
                 {
+                    if (presser && footPen > 0f) _handHit = true;
                     float pen = Mathf.Max(inside, footPen);                 // how far the skin must sink
                     float penWorld = pen / toMesh;
                     if (penWorld > c.Pen[k])
@@ -1650,7 +1671,7 @@ namespace SoftSway
                         dent = t;
                         // In front of the skin (a hand, a body pressing on it): dent straight in.
                         // Inside the body (something pushed in): move the skin out of its way instead.
-                        float front = hand ? 1f : Mathf.Clamp01(Vector3.Dot(centre - p, n) / r * 2f + 0.5f); // hands press straight in
+                        float front = presser ? 1f : Mathf.Clamp01(Vector3.Dot(centre - p, n) / r * 2f + 0.5f); // pressers dent straight in
                         Vector3 away = dist > 1e-6f ? diff / dist : n;
                         dentDir = Normalized(-n * front + away * (1f - front), -n);
                         // squish: skin slides away from the contact centre across the surface
@@ -1793,6 +1814,7 @@ namespace SoftSway
             {
                 _disp[i] = crease ? _creaseOff[i] : Vector3.zero;
                 _dent[i] = Vector3.zero;
+                _engaged[i] = false;
                 _dentVel[i] = Vector3.zero;
             }
             for (int i = 0; i < N; i++) _outV[i] = crease ? _base[i] + _disp[_weld[i]] : _base[i];

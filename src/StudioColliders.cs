@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace SoftSway
 {
-    public enum ColliderShape { Box = 0, Sphere = 1, Capsule = 2 }
+    public enum ColliderShape { Box = 0, Sphere = 1, Capsule = 2, Fitted = 3 }
 
     /// <summary>
     /// Studio items the user marked as Soft Sway colliders. The shape is fitted once to the item's
@@ -29,10 +29,15 @@ namespace SoftSway
             // Fitted to the actual vertices (root space): capsule along the longest axis, and a sphere.
             public Vector3 LocalCapA, LocalCapB;
             public float LocalCapR, LocalSphereR;
+            // Fitted: a chain of capsules along the item, each as thick as the item really is there.
+            public Vector3[] SegA = new Vector3[0], SegB = new Vector3[0];
+            public float[] SegR = new float[0];
+            // Press (default): dents straight in like a hand. Insert: the skin opens around it (mouth).
+            public bool Insert;
         }
 
         public const int MaxBoxes = 8;
-        public const int MaxCapsules = 16;
+        public const int MaxCapsules = 64;
 
         internal static readonly List<Entry> Entries = new List<Entry>();
 
@@ -46,6 +51,7 @@ namespace SoftSway
         internal static readonly Vector3[] CapA = new Vector3[MaxCapsules];
         internal static readonly Vector3[] CapB = new Vector3[MaxCapsules];
         internal static readonly float[] CapR = new float[MaxCapsules];
+        internal static readonly bool[] CapInsert = new bool[MaxCapsules];
         internal static int CapCount;
 
         private static int _builtFrame = -1;
@@ -63,9 +69,9 @@ namespace SoftSway
             Vector3 x = e.LocalExtents;
             float a = Mathf.Max(x.x, Mathf.Max(x.y, x.z)), c = Mathf.Min(x.x, Mathf.Min(x.y, x.z));
             float b = x.x + x.y + x.z - a - c;
-            if (a > b * 1.7f) return ColliderShape.Capsule;
+            if (c < b * 0.25f && a > c * 4f) return ColliderShape.Box; // flat: beds, floors, tables
             if (a < c * 1.35f) return ColliderShape.Sphere;
-            return ColliderShape.Box;
+            return ColliderShape.Fitted;
         }
 
         /// <summary>Mark an item as a collider with an automatically chosen shape.</summary>
@@ -151,6 +157,45 @@ namespace SoftSway
             e.LocalCapB = center + dir * b;
             e.LocalCapR = r;
             e.LocalSphereR = Mathf.Max(round[(int)(round.Length * 0.8f)], 0.005f);
+            FitProfile(e, pts, center, dir, lo, hi, r);
+        }
+
+        /// <summary>Slice the item along its long axis; one capsule per slice, centred on that slice's
+        /// vertices, as thick as the item is there (85th percentile), so a shaft is thin and its base round.</summary>
+        private static void FitProfile(Entry e, List<Vector3> pts, Vector3 center, Vector3 dir, float lo, float hi, float avgR)
+        {
+            float len = hi - lo;
+            int n = Mathf.Clamp(Mathf.RoundToInt(len / Mathf.Max(avgR * 1.2f, 1e-4f)), 1, 8);
+            float step = len / n;
+            var sa = new List<Vector3>(); var sb = new List<Vector3>(); var sr = new List<float>();
+            var radial = new List<float>();
+            for (int s = 0; s < n; s++)
+            {
+                float a0 = lo + step * s, a1 = a0 + step;
+                Vector3 sum = Vector3.zero; int cnt = 0;
+                for (int i = 0; i < pts.Count; i++)
+                {
+                    float al = Vector3.Dot(pts[i] - center, dir);
+                    if (al < a0 || al > a1) continue;
+                    sum += pts[i] - dir * al; cnt++;
+                }
+                if (cnt < 3) continue;
+                Vector3 axisPt = sum / cnt;   // the item's centre line in this slice (follows bends)
+                radial.Clear();
+                for (int i = 0; i < pts.Count; i++)
+                {
+                    float al = Vector3.Dot(pts[i] - center, dir);
+                    if (al < a0 || al > a1) continue;
+                    Vector3 d = pts[i] - dir * al - axisPt;
+                    radial.Add(d.magnitude);
+                }
+                radial.Sort();
+                float r = Mathf.Max(radial[(int)(radial.Count * 0.85f)], 0.003f);
+                float mid = (a0 + a1) * 0.5f;
+                float ea = s == 0 ? Mathf.Min(mid, a0 + r) : a0, eb = s == n - 1 ? Mathf.Max(mid, a1 - r) : a1;
+                sa.Add(axisPt + dir * ea); sb.Add(axisPt + dir * eb); sr.Add(r);
+            }
+            e.SegA = sa.ToArray(); e.SegB = sb.ToArray(); e.SegR = sr.ToArray();
         }
 
         private static void AddVertices(Transform root, Transform t, Mesh mesh, List<Vector3> pts, List<Vector3> tmp)
@@ -188,9 +233,22 @@ namespace SoftSway
                     BoxRadius[BoxCount] = half.magnitude;
                     BoxCount++;
                 }
+                else if (e.Shape == ColliderShape.Fitted && e.SegR.Length > 0)
+                {
+                    float avgScale = (Mathf.Abs(s.x) + Mathf.Abs(s.y) + Mathf.Abs(s.z)) / 3f * e.Size;
+                    for (int j = 0; j < e.SegR.Length && CapCount < MaxCapsules; j++)
+                    {
+                        CapA[CapCount] = root.TransformPoint(e.SegA[j]);
+                        CapB[CapCount] = root.TransformPoint(e.SegB[j]);
+                        CapR[CapCount] = e.SegR[j] * avgScale;
+                        CapInsert[CapCount] = e.Insert;
+                        CapCount++;
+                    }
+                }
                 else
                 {
                     if (CapCount >= MaxCapsules) continue;
+                    CapInsert[CapCount] = e.Insert;
                     float avgScale = (Mathf.Abs(s.x) + Mathf.Abs(s.y) + Mathf.Abs(s.z)) / 3f * e.Size;
                     if (e.Shape == ColliderShape.Sphere && e.LocalSphereR > 0f)
                     {
@@ -232,7 +290,7 @@ namespace SoftSway
                 Entry e = Entries[i];
                 if (e.Oci == null || e.Oci.objectInfo == null) continue;
                 sb.Append(e.Oci.objectInfo.dicKey).Append(',').Append((int)e.Shape).Append(',')
-                  .Append(e.Size.ToString("R", CultureInfo.InvariantCulture)).Append(';');
+                  .Append(e.Size.ToString("R", CultureInfo.InvariantCulture)).Append(',').Append(e.Insert ? 1 : 0).Append(';');
             }
             return sb.ToString();
         }
@@ -251,8 +309,9 @@ namespace SoftSway
                 if (!items.TryGetValue(key, out oci)) continue;
                 var item = oci as OCIItem;
                 if (item == null) continue;
-                Entry e = Add(item, (ColliderShape)Mathf.Clamp(shape, 0, 2));
+                Entry e = Add(item, (ColliderShape)Mathf.Clamp(shape, 0, 3));
                 e.Size = Mathf.Clamp(size, 0.5f, 1.5f);
+                e.Insert = f.Length > 3 && f[3] == "1";
             }
         }
     }
@@ -302,7 +361,11 @@ namespace SoftSway
                 }
             }
             foreach (KeyValuePair<OCIItem, StudioColliders.Entry> a in add)
-                StudioColliders.Add(a.Key, a.Value.Shape).Size = a.Value.Size;
+            {
+                StudioColliders.Entry made = StudioColliders.Add(a.Key, a.Value.Shape);
+                made.Size = a.Value.Size;
+                made.Insert = a.Value.Insert;
+            }
         }
 
         protected override void OnObjectDeleted(ObjectCtrlInfo objectCtrlInfo)

@@ -359,17 +359,24 @@ namespace SoftSway
             if (e == null) return;
 
             int shape = GUILayout.Toolbar((int)e.Shape, ShapeNames);
-            if (shape != (int)e.Shape) e.Shape = (ColliderShape)shape;
+            if (shape != (int)e.Shape) { e.Shape = (ColliderShape)shape; if (e.Shape == ColliderShape.Fitted && e.SegR.Length == 0) StudioColliders.Fit(e); }
+            int mode = GUILayout.Toolbar(e.Insert ? 1 : 0, ModeNames);
+            e.Insert = mode == 1;
             float size = e.Size;
             if (Slider("Size", "Shrink or grow the fitted shape. Shrink it when skin dents before touching the item.", ref size, 0.5f, 1.5f, 1f))
                 e.Size = size;
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Box: flat things (beds, floors, tables). Sphere / Capsule: balls, poles, rounded props.", _small);
+            GUILayout.Label("Fitted: follows the item's real shape (best for most props). Box: flat things (beds, floors).", _small);
             if (GUILayout.Button(new GUIContent("Refit", "Fit the shape again after changing the item."), GUILayout.Width(60f))) StudioColliders.Fit(e);
             GUILayout.EndHorizontal();
         }
 
-        private static readonly string[] ShapeNames = { "Box", "Sphere", "Capsule" };
+        private static readonly string[] ShapeNames = { "Box", "Sphere", "Capsule", "Fitted" };
+        private static readonly GUIContent[] ModeNames =
+        {
+            new GUIContent("Press", "Dents the skin straight in, like a hand (butt, belly, breasts)."),
+            new GUIContent("Insert", "The skin opens and stretches around it (mouth)."),
+        };
 
         private void ImpulseToggle(int which, string label)
         {

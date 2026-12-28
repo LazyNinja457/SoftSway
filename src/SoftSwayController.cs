@@ -148,6 +148,12 @@ namespace SoftSway
 
         private void LateUpdate()
         {
+            // Character maker: never soft flesh, even while the character is still loading.
+            if (KKAPI.Maker.MakerAPI.InsideMaker)
+            {
+                if (_flesh != null) _flesh.Restore();
+                _fleshSettings = null;
+            }
             if (ChaControl == null || !ChaControl.loadEnd || _applier == null) return;
 
             bool on = Settings.Enabled && SoftSwayPlugin.MasterSwitch.Value;

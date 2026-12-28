@@ -28,6 +28,7 @@ namespace SoftSway
         private GUIStyle _bold, _header, _small, _selectedButton;
 
         private static readonly string[] Tabs = { "Breasts", "Butt", "Soft flesh" };
+        private static readonly string[] MakerTabs = { "Breasts", "Butt" };
         private const int FleshTab = 2;
 
         public void Draw()
@@ -95,7 +96,13 @@ namespace SoftSway
                 GUILayout.Label("This character has no breast/butt physics bones right now (low-poly, or still loading).", _small);
 
             GUI.enabled = s.Enabled;
-            _tab = GUILayout.Toolbar(_tab, Tabs);
+            // No Soft flesh tab in the character maker: it only works in Studio and the game.
+            if (MakerAPI.InsideMaker)
+            {
+                if (_tab == FleshTab) _tab = 0;
+                _tab = GUILayout.Toolbar(_tab, MakerTabs);
+            }
+            else _tab = GUILayout.Toolbar(_tab, Tabs);
             if (_tab == FleshTab) DrawFlesh(s.Flesh);
             else DrawRegion(s, (Region)_tab);
             GUI.enabled = true;

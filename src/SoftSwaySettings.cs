@@ -159,7 +159,8 @@ namespace SoftSway
         public float TouchDepth = 1f;      // 0..2, how deep fingers and palms press in
         public float TouchRecovery = 1f;   // 0..2, how fast the dent springs back (low = slow, gooey)
         public bool TouchSelf = true;      // own hands dent own body too (only matters once Touch is on)
-        public bool TouchSelfBody;         // own arms, breasts, thighs press against each other
+        public bool TouchSelfBody;
+        public float CreaseAmount;         // 0..3, under-butt fold depth (0 = off)         // own arms, breasts, thighs press against each other
         public bool TouchBodies;           // other characters' whole bodies collide, not only hands
         public bool TouchItems;            // Studio items marked as colliders press into the skin
         public float TouchSquish = 1f;     // 0..3, skin spreads and bulges around a dent (grab & stretch)
@@ -173,7 +174,7 @@ namespace SoftSway
         public bool LimbEnabled;           // Limb Jelly
         public float LimbAmount = 1f;      // 0..2
 
-        public bool AnyEnabled { get { return TouchEnabled || FaceEnabled || LimbEnabled || RippleEnabled; } }
+        public bool AnyEnabled { get { return TouchEnabled || FaceEnabled || LimbEnabled || RippleEnabled || CreaseAmount > 0f; } }
 
         public void CopyFrom(FleshSettings o)
         {
@@ -182,6 +183,7 @@ namespace SoftSway
             TouchRecovery = o.TouchRecovery;
             TouchSelf = o.TouchSelf;
             TouchSelfBody = o.TouchSelfBody;
+            CreaseAmount = o.CreaseAmount;
             TouchBodies = o.TouchBodies;
             TouchItems = o.TouchItems;
             TouchSquish = o.TouchSquish;
@@ -200,6 +202,7 @@ namespace SoftSway
             d["touch.recovery"] = TouchRecovery;
             d["touch.self"] = TouchSelf;
             d["touch.selfbody"] = TouchSelfBody;
+            d["crease.amount"] = CreaseAmount;
             d["touch.bodies"] = TouchBodies;
             d["touch.items"] = TouchItems;
             d["touch.squish"] = TouchSquish;
@@ -218,6 +221,7 @@ namespace SoftSway
             TouchRecovery = Val.Float(d, "touch.recovery", 0f, RegionSettings.SliderMax, TouchRecovery);
             TouchSelf = Val.Bool(d, "touch.self", TouchSelf);
             TouchSelfBody = Val.Bool(d, "touch.selfbody", TouchSelfBody);
+            CreaseAmount = Val.Float(d, "crease.amount", 0f, SliderMax, CreaseAmount);
             TouchBodies = Val.Bool(d, "touch.bodies", TouchBodies);
             TouchItems = Val.Bool(d, "touch.items", TouchItems);
             TouchSquish = Val.Float(d, "touch.squish", 0f, SliderMax, TouchSquish);

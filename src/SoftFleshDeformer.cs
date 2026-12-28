@@ -88,7 +88,8 @@ namespace SoftSway
         private static readonly float[] BodyR = { 0.14f, 0.14f, 0.085f, 0.085f, 0.12f, 0.12f, 0.19f, 0.17f, 0.16f, 0.075f, 0.075f,
             0.06f, 0.06f, 0.048f, 0.048f, 0.05f };
         private const int DanCollider = 15;
-        internal const int KeyStride = 128, BodyKeyOffset = 64; // collider key = owner * stride + index
+        internal const int KeyStride = 128, BodyKeyOffset = 64;
+        internal const float CreaseDepthTorso = 0.012f; // Butt crease 1.0 = fold pulled in by 1.2% of torso (~5 mm) // collider key = owner * stride + index
 
         // Skin bones whose vertices each body collider is fitted to (so the capsule matches this body).
         private static readonly string[][] BodySkin =
@@ -388,7 +389,8 @@ namespace SoftSway
             bool wake = _wake;
             _wake = false;
             float dentScale = touch ? Mathf.Max(s.TouchDepth, testing ? 1f : 0f) : 0f;
-            if (_body != null) _body.Tick(_springs, _c, dentScale, s.TouchSquish, s.TouchRecovery, scale, dt, wake);
+            if (_body != null) _body.Tick(_springs, _c, dentScale, s.TouchSquish, s.TouchRecovery, scale, dt, wake,
+                                          s.CreaseAmount * scale * CreaseDepthTorso);
             if (_face != null) _face.Tick(_springs, _c, dentScale, s.TouchSquish, s.TouchRecovery, scale, dt, wake);
 
             if (ripple) Ripple(self, s, scale, limbs, face);
@@ -923,6 +925,101 @@ namespace SoftSway
             }
         }
 
+        // ---- under-butt crease (gluteal fold), traced in Koikatsu body UV space (uncensors share the layout).
+        // Above the line in UV is the butt cheek, below is the thigh.
+        private static readonly Vector2[][] CreaseUV =
+        {
+            new[] { new Vector2(0.3210f, 0.5922f), new Vector2(0.3350f, 0.5893f), new Vector2(0.3490f, 0.5873f), new Vector2(0.3620f, 0.5860f),
+                    new Vector2(0.3760f, 0.5855f), new Vector2(0.3900f, 0.5853f), new Vector2(0.4030f, 0.5860f), new Vector2(0.4170f, 0.5882f), new Vector2(0.4310f, 0.5902f) },
+            new[] { new Vector2(0.4580f, 0.5900f), new Vector2(0.4720f, 0.5877f), new Vector2(0.4860f, 0.5862f), new Vector2(0.5010f, 0.5857f),
+                    new Vector2(0.5150f, 0.5862f), new Vector2(0.5290f, 0.5877f), new Vector2(0.5440f, 0.5915f), new Vector2(0.5580f, 0.5975f), new Vector2(0.5720f, 0.6038f) },
+        };
+        private const float CreaseWidthUV = 0.006f, CreaseSideUV = 0.006f, CreaseWindowUV = 0.04f, CreaseEndUV = 0.006f;
+        private float[] _creaseW;        // 0..1 on the fold line (per welded vertex)
+        private Vector3[] _creaseOff;    // current fold offset, mesh units (per welded vertex)
+        private bool _hasCrease;
+        private float _creaseApplied;    // world units currently written
+
+        /// <summary>Signed UV distance from the crease (+ = butt side), or false when u is outside both curves.</summary>
+        private static bool CreaseDistance(Vector2 uv, out float dv, out float endFade)
+        {
+            dv = 0f; endFade = 0f;
+            float u = uv.x - Mathf.Floor(uv.x), v = uv.y - Mathf.Floor(uv.y);
+            for (int c = 0; c < CreaseUV.Length; c++)
+            {
+                Vector2[] line = CreaseUV[c];
+                float u0 = line[0].x, u1 = line[line.Length - 1].x;
+                if (u < u0 - CreaseEndUV || u > u1 + CreaseEndUV) continue;
+                float uc = Mathf.Clamp(u, u0, u1);
+                for (int i = 0; i + 1 < line.Length; i++)
+                {
+                    if (uc < line[i].x || uc > line[i + 1].x) continue;
+                    float t = (uc - line[i].x) / (line[i + 1].x - line[i].x);
+                    dv = v - Mathf.Lerp(line[i].y, line[i + 1].y, t);
+                    float outside = Mathf.Max(u0 - u, u - u1, 0f);
+                    endFade = 1f - Mathf.Clamp01(outside / CreaseEndUV);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void BuildCrease(Mesh src, int[] butt)
+        {
+            var uvs = new List<Vector2>(N);
+            src.GetUVs(0, uvs);
+            if (uvs.Count != N) return;
+            _creaseW = new float[N];
+            _creaseOff = new Vector3[N];
+            int onLine = 0;
+            for (int i = 0; i < N; i++)
+            {
+                float dv, fade;
+                if (!CreaseDistance(uvs[i], out dv, out fade)) continue;
+                int c = _weld[i];
+                float x = dv / CreaseWidthUV;
+                float w = Mathf.Exp(-x * x) * fade;
+                if (w > _creaseW[c]) _creaseW[c] = w;
+                if (w > 0.5f) onLine++;
+                // The butt wobble stops at the fold: thigh-side vertices near the line don't follow the cheek.
+                if (Mathf.Abs(dv) < CreaseWindowUV && (_group[i] == butt[0] || _group[i] == butt[1]))
+                {
+                    float side = Mathf.Clamp01((dv + CreaseSideUV) / (2f * CreaseSideUV));
+                    side = Mathf.Lerp(1f, side * side * (3f - 2f * side), fade);
+                    _groupW[i] *= side;
+                }
+            }
+            _hasCrease = onLine >= 4; // not a Koikatsu body layout: leave it alone
+        }
+
+        /// <summary>Set the fold depth (world units). Returns true when the written mesh must change.</summary>
+        private bool UpdateCrease(float depthWorld)
+        {
+            if (!_hasCrease) return false;
+            if (Mathf.Abs(depthWorld - _creaseApplied) < 1e-5f) return false;
+            _creaseApplied = depthWorld;
+            float d = depthWorld * MeshPerWorld();
+            for (int k = 0; k < _canonCount; k++)
+            {
+                int v = _canon[k];
+                _creaseOff[v] = _creaseW[v] > 0.01f ? _weldN[v] * (-d * _creaseW[v] * _lock[v]) : Vector3.zero;
+            }
+            return true;
+        }
+
+        private float MeshPerWorld()
+        {
+            for (int b = 0; b < _bones.Length; b++)
+            {
+                if (_bones[b] == null || b >= _invBind.Length) continue;
+                float m = (_invBind[b] * _bones[b].worldToLocalMatrix).MultiplyVector(Vector3.up).magnitude;
+                if (m > 1e-6f) return m;
+            }
+            return 1f;
+        }
+
+        private Vector3 CreaseAt(int v) { return _hasCrease ? _creaseOff[v] : Vector3.zero; }
+
         private void Build(SkinnedMeshRenderer r, Mesh src, FleshSpring[] springs)
         {
             _r = r;
@@ -1124,6 +1221,8 @@ namespace SoftSway
             _slotBoxCount = new int[sc];
 
             // ---- simulation and output buffers
+            if (r.name == SoftFleshDeformer.BodyMeshName)
+                BuildCrease(src, new[] { SoftFleshDeformer.SpringButtL, SoftFleshDeformer.SpringButtR });
             _rest = (Vector3[])_base.Clone();
             _dent = new Vector3[N];
             _dentVel = new Vector3[N];
@@ -1160,9 +1259,10 @@ namespace SoftSway
         }
 
         public void Tick(FleshSpring[] springs, Contacts c, float dentScale, float squish, float recovery,
-                         float torso, float dt, bool wake)
+                         float torso, float dt, bool wake, float creaseWorld = 0f)
         {
             if (!Valid) return;
+            if (UpdateCrease(creaseWorld)) wake = true;
 
             // ---- which spring groups on this mesh are moving, and their offset in mesh space
             bool anySpring = false;
@@ -1218,7 +1318,7 @@ namespace SoftSway
             {
                 int v = _canon[k];
                 float lockW = _lock[v];
-                if (lockW <= 0f) { _disp[v] = Vector3.zero; continue; }
+                if (lockW <= 0f) { _disp[v] = Vector3.zero; continue; }  // locked seams: crease is zero there too
 
                 Vector3 x = _dent[v], vel = _dentVel[v];
                 if (contacts || x.sqrMagnitude > 0f || vel.sqrMagnitude > 0f)
@@ -1256,7 +1356,7 @@ namespace SoftSway
                 Vector3 d = x;
                 int g = _group[v];
                 if (g >= 0 && _groupLive[g]) d += _groupOff[g] * (_groupW[v] * lockW);
-                _disp[v] = d;
+                _disp[v] = d + CreaseAt(v);
             }
             _liveDents = live;
             LastPressed = pressed;
@@ -1553,17 +1653,19 @@ namespace SoftSway
         /// <summary>Exact original vertices and normals back on the clone (used before sleeping).</summary>
         private void WriteRest()
         {
+            bool crease = _hasCrease && _creaseApplied > 0f;
             for (int i = 0; i < N; i++)
             {
-                _outV[i] = _base[i];
-                _disp[i] = Vector3.zero;
+                _disp[i] = crease ? _creaseOff[i] : Vector3.zero;
                 _dent[i] = Vector3.zero;
                 _dentVel[i] = Vector3.zero;
             }
+            for (int i = 0; i < N; i++) _outV[i] = crease ? _base[i] + _disp[_weld[i]] : _base[i];
             _clone.SetVertices(_outV);
             if (_hasNormals)
             {
-                for (int i = 0; i < N; i++) _outN[i] = _baseN[i];
+                if (crease) UpdateNormals(); // the fold's shading stays while asleep
+                else for (int i = 0; i < N; i++) _outN[i] = _baseN[i];
                 _clone.SetNormals(_outN);
             }
             _liveDents = 0;

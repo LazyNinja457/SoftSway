@@ -254,6 +254,10 @@ namespace SoftSway
             changed |= Slider("Amount", "Size of the ripple.", ref f.RippleAmount, 0f, 3f, 1f);
             GUI.enabled = _selected.Settings.Enabled;
 
+            GUILayout.Label(B("Butt Crease"), _header);
+            changed |= Slider("Fold depth", "Pulls in the fold under the butt cheeks so they read as separate from the thighs, " +
+                "and stops the butt wobble at the fold. 0 = off.", ref f.CreaseAmount, 0f, 3f, 0f);
+
             if (changed)
             {
                 _selected.MarkChanged();

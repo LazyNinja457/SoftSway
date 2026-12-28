@@ -67,6 +67,8 @@ namespace SoftSway
         internal const float FingerR = 0.0503f;
         internal const int HandsPerSide = 10;  // per finger: base->middle joint (proximal), middle->tip
 
+        internal static string FingerName(int f) { return f >= 0 && f < Fingers.Length ? Fingers[f] : "?"; }
+
         static SoftFleshDeformer()
         {
             var a = new List<string>(); var b = new List<string>(); var t = new List<float>(); var r = new List<float>();
@@ -163,6 +165,7 @@ namespace SoftSway
         private readonly FleshSpring[] _springs = new FleshSpring[SpringCount];
         private readonly Transform[] _handA = new Transform[HandA.Length];
         private readonly Transform[] _handB = new Transform[HandA.Length];
+        private Transform _wristL, _wristR;
         private readonly Transform[] _bodyA = new Transform[BodyA.Length];
         private readonly Transform[] _bodyB = new Transform[BodyA.Length];
         private Transform _hips, _neck, _bust, _butt;
@@ -259,6 +262,8 @@ namespace SoftSway
                     Vector3 pa = a.position;
                     Vector3 pb = b == null ? pa : Vector3.LerpUnclamped(pa, b.position, HandT[i]);
                     c.Add(pa, pb, HandR[i] * scale, owner * KeyStride + i, self);
+                    Transform wrist = i < HandsPerSide ? _wristL : _wristR;
+                    if (wrist != null) c.SetAnchor(wrist.position);
                 }
             if (!bodies && !selfBody) return;
             if (_fitAttempts < 3 && Time.frameCount >= _nextFitFrame) FitBodyColliders();
@@ -580,6 +585,8 @@ namespace SoftSway
                 _handA[i] = FindDeep(root, HandA[i]);
                 _handB[i] = HandB[i] == null ? null : FindDeep(root, HandB[i]);
             }
+            _wristL = FindDeep(root, "cf_j_hand_L");
+            _wristR = FindDeep(root, "cf_j_hand_R");
             // The male genital bones live outside the body bone tree in some uncensors: search the whole character.
             Transform chaRoot = _cha.transform;
             for (int i = 0; i < BodyA.Length; i++)
@@ -651,6 +658,9 @@ namespace SoftSway
         public readonly int[] Key = new int[Max];
         public readonly bool[] Self = new bool[Max];  // this character's own hands
         public readonly int[] Part = new int[Max];     // >= 0: this character's own body collider (index into SelfMask)
+        // Hands: the wrist. A finger buried deep in the body dents the skin on the side it came in from.
+        public readonly Vector3[] Anchor = new Vector3[Max];
+        public readonly bool[] HasAnchor = new bool[Max];
         public int Count;
 
         public readonly Vector3[] HitPoint = new Vector3[Max];  // world point of the deepest contact
@@ -704,11 +714,20 @@ namespace SoftSway
             if (Count >= Max) return;
             Self[Count] = self;
             Part[Count] = part;
+            HasAnchor[Count] = false;
             A[Count] = a;
             B[Count] = b;
             R[Count] = r;
             Key[Count] = key;
             Count++;
+        }
+
+        /// <summary>Wrist of the collider added last.</summary>
+        public void SetAnchor(Vector3 p)
+        {
+            if (Count == 0) return;
+            Anchor[Count - 1] = p;
+            HasAnchor[Count - 1] = true;
         }
 
         /// <summary>Match against last frame by key: velocity, last penetration, ripple cooldown.</summary>
@@ -958,6 +977,7 @@ namespace SoftSway
         // A slap may kick the skin at most this many Dent depths per second. SoftFlesh does without: its
         // subdivided mesh damps the wave; on the game's coarse mesh an uncapped slap shakes half the body.
         internal static float SlapCapDepths = 8f;
+        private const float DeepFinger = 0.06f;    // world units at default size: fingers buried up to 6 cm still dent
         private Vector3[] _disp;
         private int _liveDents;
         private bool _normalsDirty;
@@ -968,6 +988,7 @@ namespace SoftSway
         private Vector3[] _capA, _capB;
         private float[] _capR, _toMesh;
         private Vector3[] _capV, _boxV; // collider velocity per slot, mesh units / s
+        private Vector3[] _capW;        // hand colliders: the wrist, per slot
         private int[] _slotCaps;     // culled list per slot
         private int[] _slotCapCount;
         private Matrix4x4[] _meshToWorld; // per slot
@@ -1296,6 +1317,7 @@ namespace SoftSway
             _capB = new Vector3[ca];
             _capR = new float[ca];
             _capV = new Vector3[ca];
+            _capW = new Vector3[ca];
             _boxV = new Vector3[cb];
             _toMesh = new float[sc];
             _slotCaps = new int[ca];
@@ -1499,10 +1521,44 @@ namespace SoftSway
             // 3. every collider: distance to the real skin, and what we do about it
             bool prepared = _preparedFrame == Time.frameCount;
             float band = torso * BoxBandTorso;
+            // closest finger of each hand (of each character) is always listed
+            var gaps = new float[c.Count];
+            for (int k = 0; k < c.Count; k++)
+            {
+                gaps[k] = float.MaxValue;
+                if (!c.IsHand(k) || c.Key[k] == 99999) continue;
+                for (int k2 = 0; k2 < _canonCount; k2++)
+                {
+                    int v = _canon[k2];
+                    if (_handSkin[v]) continue;
+                    Vector3 q = ClosestOnSegment(c.A[k], c.B[k], bakedWorld[v]);
+                    float d = (bakedWorld[v] - q).magnitude - c.R[k];
+                    if (d < gaps[k]) gaps[k] = d;
+                }
+            }
+            var closest = new HashSet<int>();
+            for (int k = 0; k < c.Count; k++)
+            {
+                if (gaps[k] == float.MaxValue) continue;
+                int hand = c.Key[k] / SoftFleshDeformer.KeyStride * 2 + (c.Key[k] % SoftFleshDeformer.KeyStride < SoftFleshDeformer.HandsPerSide ? 0 : 1);
+                int best = k;
+                for (int k2 = 0; k2 < c.Count; k2++)
+                {
+                    if (gaps[k2] == float.MaxValue) continue;
+                    int h2 = c.Key[k2] / SoftFleshDeformer.KeyStride * 2 + (c.Key[k2] % SoftFleshDeformer.KeyStride < SoftFleshDeformer.HandsPerSide ? 0 : 1);
+                    if (h2 == hand && gaps[k2] < gaps[best]) best = k2;
+                }
+                closest.Add(best);
+            }
             for (int k = 0; k < c.Count; k++)
             {
                 int key = c.Key[k];
                 string kind = key >= 100000 ? "item" : key == 99999 ? "test" : c.IsHand(k) ? (c.Self[k] ? "own hand" : "hand") : (c.Part[k] >= 0 ? "own body" : "body");
+                if (c.IsHand(k) && key != 99999)
+                {
+                    int fi = key % SoftFleshDeformer.KeyStride;
+                    kind += (fi < SoftFleshDeformer.HandsPerSide ? " L " : " R ") + SoftFleshDeformer.FingerName(fi % SoftFleshDeformer.HandsPerSide / 2) + (fi % 2 == 0 ? " base" : " tip");
+                }
                 float best = float.MaxValue; int bi = -1;
                 int part = c.Part[k];
                 for (int k2 = 0; k2 < _canonCount; k2++)
@@ -1517,8 +1573,8 @@ namespace SoftSway
                 if (bi < 0) continue;
                 float gap = Mathf.Sqrt(best) - c.R[k]; // < 0: the collider is inside the drawn skin
                 int hi = key % SoftFleshDeformer.KeyStride;
-                bool palm = c.IsHand(k) && key != 99999 && (hi == SoftFleshDeformer.MiddleTipL || hi == SoftFleshDeformer.MiddleTipR);
-                if (gap > torso * 0.1f && !palm) continue; // far away: not interesting (middle fingers always listed)
+                bool palm = closest.Contains(k);
+                if (gap > torso * 0.1f && !palm) continue; // far away: not interesting (each hand's closest finger always listed)
                 string bone = _dom[bi] < _bones.Length && _bones[_dom[bi]] != null ? _bones[_dom[bi]].name : "?";
                 sb.Append("  ").Append(kind).Append(" #").Append(key % SoftFleshDeformer.KeyStride).Append(" r ")
                   .Append((c.R[k] / torso * 100f).ToString("0.0")).Append("%  gap to skin ")
@@ -1572,6 +1628,7 @@ namespace SoftSway
                     _capB[row + a] = pb;
                     _capR[row + a] = r;
                     _capV[row + a] = m.MultiplyVector(c.Vel[k]);
+                    _capW[row + a] = m.MultiplyPoint3x4(c.Anchor[k]);
                     float reach = r * 4f + (maxDepth * toMesh) + _spacing + sr;
                     if (SegmentPointSqr(pa, pb, sc) < reach * reach) _slotCaps[row + _slotCapCount[slot]++] = a;
                 }
@@ -1694,7 +1751,26 @@ namespace SoftSway
                 }
 
                 float h = Vector3.Dot(d, n);                    // < 0: the axis is outside the skin
-                if (h <= -R || h >= R + maxDepth) continue;     // not touching / far too deep
+                // Posed hands often sink fingers deep into the breast. Skin facing the wrist is the side the
+                // finger came in through: it is held down (to Dent depth) for fingers up to DeepFinger deep.
+                bool anchored = c.HasAnchor[kk];
+                float deepest = anchored ? R + DeepFinger * k : R + maxDepth;
+                if (h <= -R || h >= deepest) continue;          // not touching / far too deep
+                bool deepOk = false;
+                if (anchored && h >= R)
+                {
+                    // only where the finger went in: skin on the line from the wrist through the finger
+                    Vector3 w = _capW[row1 + a];
+                    if (s2 >= 0 && _capR[row2 + a] > 0f) w = w * w1 + _capW[row2 + a] * w2;
+                    if (Vector3.Dot(w - p, n) > 0f)
+                    {
+                        Vector3 wb = pb - w;
+                        float wl2 = wb.sqrMagnitude;
+                        float wt = wl2 > 1e-12f ? Mathf.Clamp01(Vector3.Dot(p - w, wb) / wl2) : 0f;
+                        float entry = (p - (w + wb * wt)).magnitude * inv;
+                        deepOk = entry < R * 1.5f;
+                    }
+                }
                 float lat = Mathf.Sqrt(Mathf.Max(0f, dd - h * h));
                 float gp = Mathf.Sqrt(dd) - R;
                 if (gp < gap) gap = gp;
@@ -1721,7 +1797,8 @@ namespace SoftSway
                 if (lat < R2)
                 {
                     // A finger already holding this skin keeps it down however deep it sinks.
-                    if (_eng[v] || h < R2)
+                    bool normal = h < R + maxDepth;              // SoftFlesh's own reach
+                    if ((normal && (_eng[v] || h < R2)) || deepOk)
                     {
                         float pen = h + Mathf.Sqrt(R2 * R2 - lat * lat) - sag - margin;
                         if (pen > 0f)
@@ -1733,7 +1810,7 @@ namespace SoftSway
                         }
                     }
                 }
-                else if (lat < R * 1.5f && !selfPart)
+                else if (lat < R * 1.5f && !selfPart && h < R + maxDepth)
                 {
                     float prev = c.PrevPen[kk];
                     if (prev > 0f)

@@ -86,24 +86,39 @@ The line under these shows what the plugin currently sees, e.g. `Now: bra + top 
 
 Click **[+] Advanced** to see the exact values sent to the game for each bone: Damping, Elasticity, Stiffness and Inert. Tick **Edit raw values manually** to take full control of each bone. Manual mode starts from your current slider result, so nothing jumps. Click **Use sliders** to go back.
 
-### Soft flesh tab (new in 1.1, all off by default)
+### Soft flesh tab (new in 1.1, expanded in 1.2, all off by default)
 
 These deform the skin mesh itself, on top of the jiggle bones. Each one is **off** until you tick it, so old cards look exactly as before.
 
 | Option | What it does |
 |---|---|
 | **Touch / Dent** | Fingertips and palms of *other* characters press into the skin, which springs back softly when they let go. *Dent depth* sets how deep; *Spring back* sets how fast it recovers (low = gooey). Tick *Own hands too* if a character should dent themselves. |
+| **Bodies collide too** | Other characters' thighs, hips, belly, chest, breasts and arms press in as well, not only their hands. |
+| **Squish** | Pressed skin spreads away from the contact and a soft bulge rises around it. With several fingertips this gives the "grab" look: skin puffs up between the fingers. |
+| **Studio items press in** | Items you marked as colliders flatten the skin when the body rests on or pushes into them (see *Studio item colliders* below). |
+| **Impact Ripple** | A fast hit sends a wobble through the belly, butt, thighs and breasts around the contact. |
 | **Face Wobble** | Cheeks lag a little behind quick head movement and settle back. |
 | **Limb Jelly** | Thighs, calves and upper arms jiggle when the character moves. |
+| **Strength** | 1.00 is a bit stronger than real life. The flesh sliders go up to 3.00 for an exaggerated, much stronger look. |
 | **Poke buttons** | Give the breasts, butt or cheeks a single bounce right now. Handy for testing. |
 
 The status line at the bottom says whether the mesh is *active* or *sleeping*. When nothing is moving or touching, it costs nothing.
+
+### Studio item colliders
+
+Item shapes can't be detected automatically: the box around a sofa would include the air above the seat. So you choose:
+
+1. Select an item in the Studio workspace, open the *Soft flesh* tab and click **Make collider**.
+2. Pick **Box** (beds, floors, tables, seats), **Sphere** or **Capsule** (balls, poles, rounded props). Use **Size** to shrink the shape if skin dents before it touches the item.
+3. Tick **Studio items press in** on every character that should react.
+
+Colliders follow the item when it moves, are saved with the scene, and are copied or removed along with the item. Use one collider per flat part: for a sofa, make the seat cushion and the back separate items, or use a box only for the seat.
 
 ### Timeline (Studio)
 
 If you have [Timeline](https://github.com/IllusionMods/KK_Plugins) installed, Soft Sway adds tracks you can keyframe on a character:
 
-- **Sliders:** breast/butt bounce, softness, motion response and droop, plus dent depth, dent recovery, face wobble and limb jelly amount.
+- **Sliders:** breast/butt bounce, softness, motion response and droop, plus dent depth, squish, dent recovery, face wobble, limb jelly and impact ripple amount.
 - **Impulses:** *Breast Impulse*, *Butt Impulse*, *Cheek Impulse*. In the Soft flesh tab, turn the impulse on and add a keyframe where the hit should happen, then turn it off and add another keyframe a little later. Each off → on change fires **one** bounce.
 
 Without Timeline, the plugin works normally and these tracks just don't appear.
@@ -141,6 +156,7 @@ Soft Sway takes over those same bones instead of adding new physics on top. That
 - **Own copy of the mesh.** Each character gets a private copy of its body (`o_body_a`) and face (`cf_O_face`) mesh, so other characters using the same base mesh are never affected. Eyes, lashes, teeth and tongue are never touched. Turning the features off puts the game's original mesh back.
 - **No torn seams.** Copies of a vertex that sit at the same spot (texture seams) always move together. Real openings, like the neck edge where body and head meet, are locked in place and the effect fades in over the next two rows of vertices.
 - **Springs, not a full simulation.** Limb Jelly and Face Wobble are a few springs per character (thighs, calves, upper arms, cheeks). The game's own skin weights decide how much each part of the skin follows them.
+- **Colliders are capsules.** Fingertips, palms and body parts are capsules (a line with a radius); Studio items are boxes, spheres or capsules. Each part of the skin only tests the colliders near it, so two characters pressed together stay fast.
 - **Dents follow the real surface.** Touches are measured against the skin's current shape, including facial expressions and mouth shapes, and shading is updated without seam lines.
 - **Sleeps when idle.** If no hand is near and everything has settled, no mesh work happens at all.
 
@@ -172,6 +188,8 @@ Based on ideas from [BreastPhysicsController](https://github.com/IllusionMods/Br
 | Physics feel wrong or jumpy | Make sure BreastPhysicsController / SomaDynamics breast & butt control are turned off. |
 | Settings lost after reloading | Save the card or scene after changing settings. |
 | Soft flesh does nothing | Each option must be ticked in the *Soft flesh* tab. Touch / Dent needs another character's hand on the skin (or *Own hands too*). |
+| Skin dents in the air near a Studio item | Lower that collider's **Size**, or switch Box to Sphere/Capsule for rounded items. |
+| Skin pushes through clothing | Bulges and jiggle move the skin only; clothes are separate. Lower *Squish* or the jiggle *Amount* for clothed scenes. |
 | Body looks wrong with an uncensor or body-mesh mod | Soft flesh copies whatever mesh the character has and re-copies it if another mod swaps it. If something still looks off, untick the Soft flesh options for that character and report it. |
 | Males don't jiggle | Intended by default. Tick *Enable* for that character, or turn off *Males off by default*. |
 

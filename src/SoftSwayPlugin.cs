@@ -15,7 +15,7 @@ namespace SoftSway
     {
         public const string GUID = "softsway.koikatsu";
         public const string PluginName = "Soft Sway";
-        public const string Version = "1.1.0";
+        public const string Version = "1.2.0";
 
         internal static ManualLogSource Log;
 
@@ -55,6 +55,8 @@ namespace SoftSway
 
             Harmony.CreateAndPatchAll(typeof(Hooks), GUID);
             CharacterApi.RegisterExtraBehaviour<SoftSwayController>(GUID);
+            if (KKAPI.Studio.StudioAPI.InsideStudio)
+                KKAPI.Studio.SaveLoad.StudioSaveLoadApi.RegisterExtraBehaviour<StudioCollidersSceneController>(GUID);
 
             _window = new SoftSwayWindow();
         }

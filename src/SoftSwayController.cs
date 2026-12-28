@@ -292,6 +292,14 @@ namespace SoftSway
             else if (which == ImpulseCheek && _flesh != null) _flesh.KickCheeks(strength);
         }
 
+        /// <summary>Velocity spike on the breast or butt jiggle bones from a hit (Impact Ripple).</summary>
+        internal void KickChains(bool breast, Vector3 worldDelta)
+        {
+            if (_applier == null || !Settings.Enabled || !SoftSwayPlugin.MasterSwitch.Value) return;
+            if (worldDelta.sqrMagnitude < 1e-12f) return;
+            _applier.Kick(breast, worldDelta);
+        }
+
         /// <summary>Re-apply on every character, e.g. after the master switch changes.</summary>
         internal static void MarkAllDirty()
         {

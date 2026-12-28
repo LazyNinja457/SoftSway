@@ -47,6 +47,8 @@ namespace SoftSway
 
             // Mesh soft body (read live every frame, so no rebuild is needed; just wake the deformer).
             Flesh("touchDepth", "Touch dent depth", c => c.Settings.Flesh.TouchDepth, (c, v) => c.Settings.Flesh.TouchDepth = v);
+            Flesh("touchSquish", "Touch squish", c => c.Settings.Flesh.TouchSquish, (c, v) => c.Settings.Flesh.TouchSquish = v);
+            Flesh("rippleAmount", "Impact ripple amount", c => c.Settings.Flesh.RippleAmount, (c, v) => c.Settings.Flesh.RippleAmount = v);
             Flesh("touchRecovery", "Touch dent recovery", c => c.Settings.Flesh.TouchRecovery, (c, v) => c.Settings.Flesh.TouchRecovery = v);
             Flesh("faceAmount", "Face wobble amount", c => c.Settings.Flesh.FaceAmount, (c, v) => c.Settings.Flesh.FaceAmount = v);
             Flesh("limbAmount", "Limb jelly amount", c => c.Settings.Flesh.LimbAmount, (c, v) => c.Settings.Flesh.LimbAmount = v);
@@ -74,7 +76,7 @@ namespace SoftSway
         {
             FloatTrack(id, name, get, (c, v) =>
             {
-                v = Mathf.Clamp(v, 0f, RegionSettings.SliderMax);
+                v = Mathf.Clamp(v, 0f, FleshSettings.SliderMax);
                 if (get(c) == v) return;
                 set(c, v);
                 c.MarkTimelineDirty(false);

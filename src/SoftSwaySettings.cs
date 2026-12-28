@@ -152,10 +152,19 @@ namespace SoftSway
     /// </summary>
     public sealed class FleshSettings
     {
+        /// <summary>Flesh sliders go to 3: 1 is "a bit stronger than real", 3 is "much stronger".</summary>
+        public const float SliderMax = 3f;
+
         public bool TouchEnabled;          // Touch / Dent
         public float TouchDepth = 1f;      // 0..2, how deep fingers and palms press in
         public float TouchRecovery = 1f;   // 0..2, how fast the dent springs back (low = slow, gooey)
         public bool TouchSelf;             // own hands dent own body too
+        public bool TouchBodies;           // other characters' whole bodies collide, not only hands
+        public bool TouchItems;            // Studio items marked as colliders press into the skin
+        public float TouchSquish = 1f;     // 0..3, skin spreads and bulges around a dent (grab & stretch)
+
+        public bool RippleEnabled;         // Impact Ripple: hits send a wobble through nearby soft parts
+        public float RippleAmount = 1f;    // 0..3
 
         public bool FaceEnabled;           // Face Wobble
         public float FaceAmount = 1f;      // 0..2
@@ -163,7 +172,7 @@ namespace SoftSway
         public bool LimbEnabled;           // Limb Jelly
         public float LimbAmount = 1f;      // 0..2
 
-        public bool AnyEnabled { get { return TouchEnabled || FaceEnabled || LimbEnabled; } }
+        public bool AnyEnabled { get { return TouchEnabled || FaceEnabled || LimbEnabled || RippleEnabled; } }
 
         public void CopyFrom(FleshSettings o)
         {
@@ -171,6 +180,11 @@ namespace SoftSway
             TouchDepth = o.TouchDepth;
             TouchRecovery = o.TouchRecovery;
             TouchSelf = o.TouchSelf;
+            TouchBodies = o.TouchBodies;
+            TouchItems = o.TouchItems;
+            TouchSquish = o.TouchSquish;
+            RippleEnabled = o.RippleEnabled;
+            RippleAmount = o.RippleAmount;
             FaceEnabled = o.FaceEnabled;
             FaceAmount = o.FaceAmount;
             LimbEnabled = o.LimbEnabled;
@@ -183,6 +197,11 @@ namespace SoftSway
             d["touch.depth"] = TouchDepth;
             d["touch.recovery"] = TouchRecovery;
             d["touch.self"] = TouchSelf;
+            d["touch.bodies"] = TouchBodies;
+            d["touch.items"] = TouchItems;
+            d["touch.squish"] = TouchSquish;
+            d["ripple.enabled"] = RippleEnabled;
+            d["ripple.amount"] = RippleAmount;
             d["face.enabled"] = FaceEnabled;
             d["face.amount"] = FaceAmount;
             d["limb.enabled"] = LimbEnabled;
@@ -192,13 +211,18 @@ namespace SoftSway
         internal void Read(Dictionary<string, object> d)
         {
             TouchEnabled = Val.Bool(d, "touch.enabled", TouchEnabled);
-            TouchDepth = Val.Float(d, "touch.depth", 0f, RegionSettings.SliderMax, TouchDepth);
+            TouchDepth = Val.Float(d, "touch.depth", 0f, SliderMax, TouchDepth);
             TouchRecovery = Val.Float(d, "touch.recovery", 0f, RegionSettings.SliderMax, TouchRecovery);
             TouchSelf = Val.Bool(d, "touch.self", TouchSelf);
+            TouchBodies = Val.Bool(d, "touch.bodies", TouchBodies);
+            TouchItems = Val.Bool(d, "touch.items", TouchItems);
+            TouchSquish = Val.Float(d, "touch.squish", 0f, SliderMax, TouchSquish);
             FaceEnabled = Val.Bool(d, "face.enabled", FaceEnabled);
-            FaceAmount = Val.Float(d, "face.amount", 0f, RegionSettings.SliderMax, FaceAmount);
+            FaceAmount = Val.Float(d, "face.amount", 0f, SliderMax, FaceAmount);
             LimbEnabled = Val.Bool(d, "limb.enabled", LimbEnabled);
-            LimbAmount = Val.Float(d, "limb.amount", 0f, RegionSettings.SliderMax, LimbAmount);
+            LimbAmount = Val.Float(d, "limb.amount", 0f, SliderMax, LimbAmount);
+            RippleEnabled = Val.Bool(d, "ripple.enabled", RippleEnabled);
+            RippleAmount = Val.Float(d, "ripple.amount", 0f, SliderMax, RippleAmount);
         }
     }
 

@@ -4,13 +4,14 @@ using UnityEngine;
 namespace SoftSway
 {
     /// <summary>
-    /// Mesh-level soft flesh for one character: Touch / Dent, Face Wobble and Limb Jelly.
+    /// Mesh-level soft flesh for one character: Touch / Dent (hands, other bodies, Studio items),
+    /// squish and bulge, Face Wobble, Limb Jelly and Impact Ripple.
     ///
     /// Safety rules (see CLAUDE.md):
     ///  - The body / face sharedMesh is cloned per character (MarkDynamic) and the original is put back
     ///    on disable, so characters sharing the base mesh are never affected.
     ///  - Vertices are welded by position, so UV-seam duplicates always move together; open boundary
-    ///    edges (neck, wrists, ankles, lips) are locked to zero with a two-ring soft falloff.
+    ///    edges (the neck seam) are locked to zero with a two-ring soft falloff.
     ///  - Only the skin meshes o_body_a and cf_O_face are touched; eyes, lashes, teeth etc. never are.
     ///  - Face blendshape weights are polled and the rest pose is rebuilt whenever they change.
     ///  - When nothing touches the skin and every spring and dent has settled, it sleeps: no vertex
@@ -19,12 +20,14 @@ namespace SoftSway
     /// </summary>
     internal sealed class SoftFleshDeformer
     {
-        internal const int MaxIndenters = 32;  // all touch points in the scene considered per frame
-        internal const int MaxActive = 8;      // touch points actually inside one mesh's bounds
+        internal const int MaxColliders = 96;  // capsules in the whole scene considered per frame
+        internal const int MaxActive = 32;     // capsules inside one mesh's bounds
+        internal const int MaxBoxes = StudioColliders.MaxBoxes;
 
-        // Spring groups. Weights come from the game's own skin weights for these bones.
+        // ---- spring groups (weights come from the game's own skin weights for these bones)
         internal const int SpringThighL = 0, SpringThighR = 1, SpringCalfL = 2, SpringCalfR = 3,
-                           SpringArmL = 4, SpringArmR = 5, SpringCheekL = 6, SpringCheekR = 7, SpringCount = 8;
+                           SpringArmL = 4, SpringArmR = 5, SpringCheekL = 6, SpringCheekR = 7,
+                           SpringBelly = 8, SpringButtL = 9, SpringButtR = 10, SpringCount = 11;
 
         private static readonly string[][] SpringBones =
         {
@@ -36,39 +39,54 @@ namespace SoftSway
             new[] { "cf_s_arm02_R", "cf_s_arm01_R", "cf_s_arm03_R" },
             new[] { "cf_J_CheekLow_s_L", "cf_J_CheekUp_s_L", "cf_J_CheekUp2_L" },
             new[] { "cf_J_CheekLow_s_R", "cf_J_CheekUp_s_R", "cf_J_CheekUp2_R" },
+            new[] { "cf_s_spine01" },
+            new[] { "cf_s_siri_L" },
+            new[] { "cf_s_siri_R" },
         };
 
-        //                                 thigh  thigh  calf  calf  arm   arm   cheek cheek
-        private static readonly float[] Freq = { 3.2f, 3.2f, 4.2f, 4.2f, 3.6f, 3.6f, 5.5f, 5.5f };
-        private static readonly float[] Ratio = { 0.22f, 0.22f, 0.25f, 0.25f, 0.24f, 0.24f, 0.30f, 0.30f };
-        private static readonly float[] MaxLen = { 0.022f, 0.022f, 0.014f, 0.014f, 0.016f, 0.016f, 0.007f, 0.007f }; // x torso length
+        //                                   thigh        calf         arm          cheek        belly  butt
+        private static readonly float[] Freq = { 3.2f, 3.2f, 4.2f, 4.2f, 3.6f, 3.6f, 5.5f, 5.5f, 3.0f, 3.4f, 3.4f };
+        private static readonly float[] Ratio = { 0.22f, 0.22f, 0.25f, 0.25f, 0.24f, 0.24f, 0.30f, 0.30f, 0.20f, 0.20f, 0.20f };
+        private static readonly float[] MaxLen = // x torso length; about 35% more than 1.1.0 ("a bit stronger")
+            { 0.030f, 0.030f, 0.019f, 0.019f, 0.022f, 0.022f, 0.0095f, 0.0095f, 0.026f, 0.024f, 0.024f };
 
         internal const string BodyMeshName = "o_body_a";
         internal const string FaceMeshName = "cf_O_face";
         private static readonly string[] NeverDeform = { "cf_O_eyeball", "cf_O_eyelash", "cf_O_tooth" };
 
-        // Touch points on every character's hands: (bone A, bone B, t, radius x torso length).
-        private static readonly string[] TouchA = { "cf_j_index03_L", "cf_j_middle03_L", "cf_j_thumb03_L", "cf_j_hand_L",
-                                                     "cf_j_index03_R", "cf_j_middle03_R", "cf_j_thumb03_R", "cf_j_hand_R" };
-        private static readonly string[] TouchB = { null, null, null, "cf_j_middle01_L", null, null, null, "cf_j_middle01_R" };
-        private static readonly float[] TouchT = { 0f, 0f, 0f, 0.55f, 0f, 0f, 0f, 0.55f };
-        private static readonly float[] TouchRadius = { 0.035f, 0.035f, 0.038f, 0.09f, 0.035f, 0.035f, 0.038f, 0.09f };
+        // ---- colliders on every character: (bone A, bone B or null, lerp t for hands, radius x torso)
+        private static readonly string[] HandA = { "cf_j_index03_L", "cf_j_middle03_L", "cf_j_thumb03_L", "cf_j_hand_L",
+                                                    "cf_j_index03_R", "cf_j_middle03_R", "cf_j_thumb03_R", "cf_j_hand_R" };
+        private static readonly string[] HandB = { null, null, null, "cf_j_middle01_L", null, null, null, "cf_j_middle01_R" };
+        private static readonly float[] HandT = { 0f, 0f, 0f, 0.55f, 0f, 0f, 0f, 0.55f };
+        private static readonly float[] HandR = { 0.035f, 0.035f, 0.038f, 0.09f, 0.035f, 0.035f, 0.038f, 0.09f };
+
+        private static readonly string[] BodyA = { "cf_j_thigh00_L", "cf_j_thigh00_R", "cf_j_leg01_L", "cf_j_leg01_R",
+            "cf_d_siri01_L", "cf_d_siri01_R", "cf_j_waist01", "cf_j_spine01", "cf_j_spine02", "cf_j_bust02_L", "cf_j_bust02_R",
+            "cf_j_arm00_L", "cf_j_arm00_R", "cf_j_forearm01_L", "cf_j_forearm01_R", "cm_J_dan101_00" };
+        private static readonly string[] BodyB = { "cf_j_leg01_L", "cf_j_leg01_R", "cf_j_leg03_L", "cf_j_leg03_R",
+            "cf_s_siri_L", "cf_s_siri_R", "cf_j_waist02", "cf_j_spine02", "cf_j_spine03", "cf_j_bust03_L", "cf_j_bust03_R",
+            "cf_j_forearm01_L", "cf_j_forearm01_R", "cf_j_hand_L", "cf_j_hand_R", "cm_J_dan109_00" };
+        private static readonly float[] BodyR = { 0.14f, 0.14f, 0.085f, 0.085f, 0.12f, 0.12f, 0.19f, 0.17f, 0.16f, 0.075f, 0.075f,
+            0.06f, 0.06f, 0.048f, 0.048f, 0.05f };
+        private const int DanCollider = 15;
 
         private readonly ChaControl _cha;
         private readonly FleshSpring[] _springs = new FleshSpring[SpringCount];
-        private readonly Transform[] _touchA = new Transform[TouchA.Length];
-        private readonly Transform[] _touchB = new Transform[TouchA.Length];
-        private Transform _hips, _neck;
+        private readonly Transform[] _handA = new Transform[HandA.Length];
+        private readonly Transform[] _handB = new Transform[HandA.Length];
+        private readonly Transform[] _bodyA = new Transform[BodyA.Length];
+        private readonly Transform[] _bodyB = new Transform[BodyA.Length];
+        private Transform _hips, _neck, _bust, _butt;
 
         private FleshMesh _body, _face;
         private int _nextSearchFrame;
-        private int _searchesLeft = SearchAttempts; // bounded, so a mesh that cannot be cloned never causes per-frame work
+        private int _searchesLeft = SearchAttempts;
         private const int SearchAttempts = 4;
         private bool _wake;
 
-        // Scene-wide touch points gathered each frame (pre-allocated).
-        private readonly Vector3[] _indPos = new Vector3[MaxIndenters];
-        private readonly float[] _indRad = new float[MaxIndenters];
+        // ---- scene colliders gathered each frame (pre-allocated)
+        private readonly Contacts _c = new Contacts();
 
         public SoftFleshDeformer(ChaControl cha)
         {
@@ -99,26 +117,36 @@ namespace SoftSway
         /// <summary>Velocity spike on both cheek springs (Timeline "Cheek Impulse").</summary>
         public void KickCheeks(float strength)
         {
-            Vector3 v = (_cha != null ? _cha.transform.up : Vector3.up) * (BodyScale * 0.9f * strength);
+            Vector3 v = (_cha != null ? _cha.transform.up : Vector3.up) * (BodyScale * 1.1f * strength);
             _springs[SpringCheekL].Kick(v);
             _springs[SpringCheekR].Kick(v * 0.85f); // slightly asymmetric reads more natural
             _wake = true;
         }
 
-        /// <summary>Writes this character's hand touch points into a shared buffer. Returns the new count.</summary>
-        public int CollectTouchPoints(Vector3[] pos, float[] rad, int count)
+        /// <summary>Adds this character's colliders (hands, and optionally the body) to a shared list.</summary>
+        public void CollectColliders(Contacts c, int owner, bool hands, bool bodies)
         {
             float scale = BodyScale;
-            for (int i = 0; i < _touchA.Length && count < pos.Length; i++)
+            if (hands)
+                for (int i = 0; i < _handA.Length; i++)
+                {
+                    Transform a = _handA[i];
+                    if (a == null) continue;
+                    Transform b = _handB[i];
+                    Vector3 p = b == null ? a.position : Vector3.LerpUnclamped(a.position, b.position, HandT[i]);
+                    c.Add(p, p, HandR[i] * scale, owner * 64 + i);
+                }
+            if (!bodies) return;
+            bool dan = false;
+            try { dan = _cha.fileStatus.visibleSonAlways || (_cha.sex == 0 && _cha.fileStatus.visibleSon); }
+            catch { }
+            for (int i = 0; i < _bodyA.Length; i++)
             {
-                Transform a = _touchA[i];
-                if (a == null) continue;
-                Transform b = _touchB[i];
-                pos[count] = b == null ? a.position : Vector3.LerpUnclamped(a.position, b.position, TouchT[i]);
-                rad[count] = TouchRadius[i] * scale;
-                count++;
+                Transform a = _bodyA[i];
+                if (a == null || (i == DanCollider && !dan)) continue;
+                Transform b = _bodyB[i];
+                c.Add(a.position, b != null ? b.position : a.position, BodyR[i] * scale, owner * 64 + 16 + i);
             }
-            return count;
         }
 
         /// <summary>Called every LateUpdate. Pass null settings when the plugin is off for this character.</summary>
@@ -136,25 +164,87 @@ namespace SoftSway
             float dt = Mathf.Min(Time.deltaTime, 0.05f);
             float scale = BodyScale;
 
-            // Springs (cheap: eight points, no per-vertex work).
+            // Springs (cheap: a handful of points, no per-vertex work).
             bool limbs = s.LimbEnabled && s.LimbAmount > 0f;
             bool face = s.FaceEnabled && s.FaceAmount > 0f;
+            bool ripple = s.RippleEnabled && s.RippleAmount > 0f;
             for (int i = 0; i < SpringCount; i++)
             {
-                bool cheek = i >= SpringCheekL;
-                bool on = cheek ? face : limbs;
-                float amount = cheek ? s.FaceAmount : s.LimbAmount;
-                _springs[i].Step(on, dt, Freq[i], Ratio[i], MaxLen[i] * scale * amount, amount, scale);
+                bool on = SpringOn(i, limbs, face, ripple);
+                bool cheek = i >= SpringCheekL && i < SpringBelly;
+                // Without Limb Jelly the body springs only react to hits (Ripple), not to ordinary motion.
+                bool motion = cheek || limbs;
+                float amount = cheek ? s.FaceAmount : limbs ? s.LimbAmount : s.RippleAmount;
+                _springs[i].Step(on, motion, dt, Freq[i], Ratio[i], MaxLen[i] * scale * amount, amount, scale);
             }
 
-            int indCount = 0;
-            if (s.TouchEnabled && s.TouchDepth > 0f)
-                indCount = GatherTouchPoints(s.TouchSelf ? null : self);
+            // Contacts: needed for dents, and for detecting hits when Ripple is on.
+            _c.Begin();
+            bool touch = s.TouchEnabled && s.TouchDepth > 0f;
+            if (touch || ripple)
+            {
+                GatherColliders(self, s);
+                _c.Finish(dt);
+            }
 
             bool wake = _wake;
             _wake = false;
-            if (_body != null) _body.Tick(s, _springs, _indPos, _indRad, indCount, dt, wake);
-            if (_face != null) _face.Tick(s, _springs, _indPos, _indRad, indCount, dt, wake);
+            float dentScale = touch ? s.TouchDepth : 0f;
+            if (_body != null) _body.Tick(_springs, _c, dentScale, s.TouchSquish, s.TouchRecovery, scale, dt, wake);
+            if (_face != null) _face.Tick(_springs, _c, dentScale, s.TouchSquish, s.TouchRecovery, scale, dt, wake);
+
+            if (ripple) Ripple(self, s, scale, limbs, face);
+            _c.Commit();
+        }
+
+        private static bool SpringOn(int i, bool limbs, bool face, bool ripple)
+        {
+            if (i >= SpringBelly) return ripple;
+            if (i >= SpringCheekL) return face;
+            return limbs || ripple; // ripple also shakes limbs; their size still follows Limb Jelly when it is on
+        }
+
+        /// <summary>
+        /// A collider that just hit the skin fast sends a wobble through the soft parts around the hit,
+        /// and kicks the breast / butt jiggle bones, fading with distance.
+        /// </summary>
+        private void Ripple(SoftSwayController self, FleshSettings s, float scale, bool limbs, bool face)
+        {
+            float minSpeed = scale * 0.8f;   // torso lengths per second
+            float reach = scale * 0.45f;
+            for (int i = 0; i < _c.Count; i++)
+            {
+                if (_c.Pen[i] <= 0f || !_c.CanFire(i)) continue;
+                Vector3 v = _c.Vel[i];
+                float speed = v.magnitude;
+                if (speed < minSpeed) continue;
+                if (speed > scale * 8f) v *= scale * 8f / speed; // clamp teleports / snapping animations
+                _c.Fired(i);
+
+                Vector3 at = (_c.A[i] + _c.B[i]) * 0.5f;
+                float k = 0.30f * s.RippleAmount;
+                for (int g = 0; g < SpringCount; g++)
+                {
+                    if (!SpringOn(g, limbs, face, true) || _springs[g].Anchor == null) continue;
+                    float d = (_springs[g].Anchor.position - at).magnitude / reach;
+                    _springs[g].Kick(v * (k * Mathf.Exp(-d * d)));
+                }
+                if (self != null)
+                {
+                    float kb = 0.010f * s.RippleAmount;
+                    if (_bust != null)
+                    {
+                        float d = (_bust.position - at).magnitude / reach;
+                        self.KickChains(true, v * (kb * Mathf.Exp(-d * d)));
+                    }
+                    if (_butt != null)
+                    {
+                        float d = (_butt.position - at).magnitude / reach;
+                        self.KickChains(false, v * (kb * Mathf.Exp(-d * d)));
+                    }
+                }
+                _wake = true;
+            }
         }
 
         /// <summary>Puts the game's original meshes back and frees the clones.</summary>
@@ -166,18 +256,26 @@ namespace SoftSway
             _searchesLeft = SearchAttempts;
         }
 
-        private int GatherTouchPoints(SoftSwayController exclude)
+        private void GatherColliders(SoftSwayController self, FleshSettings s)
         {
-            int count = 0;
             List<SoftSwayController> all = SoftSwayController.All;
-            for (int i = 0; i < all.Count && count < MaxIndenters; i++)
+            for (int i = 0; i < all.Count && i < 60; i++)
             {
                 SoftSwayController c = all[i];
-                if (c == null || c == exclude || c.Flesh == null || c.ChaControl == null) continue;
-                if (!c.ChaControl.visibleAll) continue;
-                count = c.Flesh.CollectTouchPoints(_indPos, _indRad, count);
+                if (c == null || c.Flesh == null || c.ChaControl == null || !c.ChaControl.visibleAll) continue;
+                bool own = c == self;
+                if (own && !s.TouchSelf) continue;
+                // Never collide with our own body capsules: they sit inside our own skin.
+                c.Flesh.CollectColliders(_c, i, true, s.TouchBodies && !own);
             }
-            return count;
+
+            if (s.TouchItems && KKAPI.Studio.StudioAPI.InsideStudio)
+            {
+                StudioColliders.BuildFrame();
+                for (int i = 0; i < StudioColliders.CapCount; i++)
+                    _c.Add(StudioColliders.CapA[i], StudioColliders.CapB[i], StudioColliders.CapR[i], 100000 + i);
+                _c.BoxCount = StudioColliders.BoxCount;
+            }
         }
 
         private void EnsureMeshes()
@@ -200,10 +298,19 @@ namespace SoftSway
             Transform root = _cha.objBodyBone.transform;
             _hips = FindDeep(root, "cf_j_hips");
             _neck = FindDeep(root, "cf_j_neck");
-            for (int i = 0; i < TouchA.Length; i++)
+            _bust = FindDeep(root, "cf_j_bust02_L");
+            _butt = FindDeep(root, "cf_d_siri01_L");
+            for (int i = 0; i < HandA.Length; i++)
             {
-                _touchA[i] = FindDeep(root, TouchA[i]);
-                _touchB[i] = TouchB[i] == null ? null : FindDeep(root, TouchB[i]);
+                _handA[i] = FindDeep(root, HandA[i]);
+                _handB[i] = HandB[i] == null ? null : FindDeep(root, HandB[i]);
+            }
+            // The male genital bones live outside the body bone tree in some uncensors: search the whole character.
+            Transform chaRoot = _cha.transform;
+            for (int i = 0; i < BodyA.Length; i++)
+            {
+                _bodyA[i] = FindDeep(i == DanCollider ? chaRoot : root, BodyA[i]);
+                _bodyB[i] = FindDeep(i == DanCollider ? chaRoot : root, BodyB[i]);
             }
         }
 
@@ -251,6 +358,93 @@ namespace SoftSway
     }
 
     /// <summary>
+    /// The capsules (and Studio boxes) one character tests against this frame, with their velocity
+    /// and how deep each one pressed in last frame (used to size the bulge without a second pass).
+    /// </summary>
+    internal sealed class Contacts
+    {
+        private const int Max = SoftFleshDeformer.MaxColliders;
+
+        public readonly Vector3[] A = new Vector3[Max], B = new Vector3[Max], Vel = new Vector3[Max];
+        public readonly float[] R = new float[Max];
+        public readonly float[] Pen = new float[Max];      // deepest penetration this frame (world units)
+        public readonly float[] PrevPen = new float[Max];  // ... last frame (matched by key)
+        public readonly int[] Key = new int[Max];
+        public int Count;
+
+        public readonly float[] BoxPen = new float[StudioColliders.MaxBoxes];
+        public readonly float[] BoxPrevPen = new float[StudioColliders.MaxBoxes];
+        public int BoxCount;
+
+        private readonly int[] _prevKey = new int[Max];
+        private readonly Vector3[] _prevMid = new Vector3[Max];
+        private readonly float[] _prevPen = new float[Max];
+        private readonly float[] _prevCool = new float[Max];
+        private readonly float[] _cool = new float[Max];
+        private int _prevCount;
+
+        public void Begin()
+        {
+            Count = 0;
+            BoxCount = 0;
+        }
+
+        public void Add(Vector3 a, Vector3 b, float r, int key)
+        {
+            if (Count >= Max) return;
+            A[Count] = a;
+            B[Count] = b;
+            R[Count] = r;
+            Key[Count] = key;
+            Count++;
+        }
+
+        /// <summary>Match against last frame by key: velocity, last penetration, ripple cooldown.</summary>
+        public void Finish(float dt)
+        {
+            for (int i = 0; i < Count; i++)
+            {
+                int j = i < _prevCount && _prevKey[i] == Key[i] ? i : -1;
+                for (int k = 0; j < 0 && k < _prevCount; k++)
+                    if (_prevKey[k] == Key[i]) j = k;
+                Vector3 mid = (A[i] + B[i]) * 0.5f;
+                if (j >= 0)
+                {
+                    Vel[i] = dt > 0f ? (mid - _prevMid[j]) / dt : Vector3.zero;
+                    PrevPen[i] = _prevPen[j];
+                    _cool[i] = Mathf.Max(0f, _prevCool[j] - dt);
+                }
+                else
+                {
+                    Vel[i] = Vector3.zero;
+                    PrevPen[i] = 0f;
+                    _cool[i] = 0f;
+                }
+                Pen[i] = 0f;
+            }
+            for (int b = 0; b < BoxCount; b++) BoxPen[b] = 0f;
+        }
+
+        public bool CanFire(int i) { return _cool[i] <= 0f && PrevPen[i] <= R[i] * 0.05f; } // fresh hits only
+        public void Fired(int i) { _cool[i] = 0.18f; }
+
+        /// <summary>Remember this frame for the next one.</summary>
+        public void Commit()
+        {
+            for (int i = 0; i < Count; i++)
+            {
+                _prevKey[i] = Key[i];
+                _prevMid[i] = (A[i] + B[i]) * 0.5f;
+                _prevPen[i] = Pen[i];
+                _prevCool[i] = _cool[i];
+            }
+            _prevCount = Count;
+            for (int b = 0; b < BoxCount; b++) BoxPrevPen[b] = BoxPen[b];
+            for (int b = BoxCount; b < BoxPrevPen.Length; b++) BoxPrevPen[b] = 0f;
+        }
+    }
+
+    /// <summary>
     /// A point mass that follows a bone with a damped spring; its lag is the flesh offset.
     /// Simulated in world space so it reacts to the character moving, turning and being animated.
     /// </summary>
@@ -275,11 +469,12 @@ namespace SoftSway
 
         public void Kick(Vector3 velocity) { _pendingKick += velocity; }
 
-        public void Step(bool on, float dt, float freq, float ratio, float maxLen, float gain, float scale)
+        public void Step(bool on, bool motion, float dt, float freq, float ratio, float maxLen, float gain, float scale)
         {
             if (!on || Anchor == null)
             {
                 if (_init) Reset();
+                _pendingKick = Vector3.zero;
                 return;
             }
 
@@ -290,6 +485,7 @@ namespace SoftSway
                 _vel = Vector3.zero;
                 _init = true;
             }
+            else if (!motion) _mass += p - _last; // carried along rigidly: only kicks make it lag
             _last = p;
             _vel += _pendingKick;
             _pendingKick = Vector3.zero;
@@ -325,7 +521,11 @@ namespace SoftSway
     internal sealed class FleshMesh
     {
         private const float LockRing1 = 0.35f, LockRing2 = 0.7f;
-        private const float DentMax = 0.6f;    // max dent depth as a fraction of the touch radius
+        private const float DentCap = 0.75f;      // deepest dent as a fraction of the collider radius (x depth)
+        private const float BulgeOuter = 1.6f;    // bulge ring reaches this many radii from a capsule
+        private const float SoftEdge = 0.25f;     // rounds the rim of a dent (fraction of radius)
+        private const float BoxCapTorso = 0.12f;  // deepest dent into an item, x torso length (x depth)
+        private const float BoxBandTorso = 0.06f; // width of the bulge spilling over an item's edge
 
         public int N;
         public bool Deformed;
@@ -345,12 +545,14 @@ namespace SoftSway
         private int[] _tris;
 
         private Transform[] _bones;
-        private Matrix4x4[] _invBind;
+        private Matrix4x4[] _bind, _invBind;
         private int[] _dom;         // most-weighted bone per vertex
         private int[] _dom2;        // second bone (-1 none), blended so dents sit right at bent joints
         private float[] _domW;      // share of _dom between the two
-        private int[] _boneSlot;    // bone index -> slot in the per-frame touch tables (-1 unused)
+        private int[] _boneSlot;    // bone index -> slot (-1 unused)
         private int[] _slotBone;
+        private Vector3[] _slotCenter;  // mesh-space bounding sphere of the vertices each slot dominates
+        private float[] _slotRadius;
         private int _slotCount;
 
         private sbyte[] _group;     // spring group per vertex (-1 none)
@@ -360,16 +562,23 @@ namespace SoftSway
         private readonly Vector3[] _groupOff = new Vector3[SoftFleshDeformer.SpringCount];
         private readonly bool[] _groupLive = new bool[SoftFleshDeformer.SpringCount];
 
-        private float[] _dent, _dentVel;
+        private Vector3[] _dent, _dentVel;   // per-vertex dent displacement (mesh space) and its velocity
         private Vector3[] _disp;
         private int _liveDents;
         private bool _normalsDirty;
 
         private Vector3[] _accN, _restAccN;
 
-        private Vector3[] _indMesh;  // touch point per (slot, active indenter) in mesh space
-        private float[] _indRad;
+        // per (slot, active collider) in mesh space
+        private Vector3[] _capA, _capB;
+        private float[] _capR, _toMesh;
+        private int[] _slotCaps;     // culled list per slot
+        private int[] _slotCapCount;
+        private Matrix4x4[] _boxM;   // mesh (slot) space -> box space, world units
+        private int[] _slotBoxes;
+        private int[] _slotBoxCount;
         private readonly int[] _active = new int[SoftFleshDeformer.MaxActive];
+        private readonly int[] _activeBox = new int[SoftFleshDeformer.MaxBoxes];
 
         private float[] _blend;      // last seen blendshape weights
         private Vector3[] _dV, _dN, _dT;
@@ -477,9 +686,9 @@ namespace SoftSway
 
             // ---- skinning data
             _bones = r.bones;
-            Matrix4x4[] bind = src.bindposes;
-            _invBind = new Matrix4x4[bind.Length];
-            for (int i = 0; i < bind.Length; i++) _invBind[i] = bind[i].inverse;
+            _bind = src.bindposes;
+            _invBind = new Matrix4x4[_bind.Length];
+            for (int i = 0; i < _bind.Length; i++) _invBind[i] = _bind[i].inverse;
 
             BoneWeight[] w = src.boneWeights;
             _dom = new int[N];
@@ -524,12 +733,11 @@ namespace SoftSway
                 if (_groupHere[g] && springs[g].Anchor == null) springs[g].Anchor = _bones[_groupBone[g]];
             }
 
-            // touch tables only for bones that actually dominate some vertex
+            // collider tables only for bones that influence some vertex
             _boneSlot = new int[boneCount];
             for (int b = 0; b < boneCount; b++) _boneSlot[b] = -1;
             var slots = new List<int>();
             for (int i = 0; i < N; i++)
-            {
                 for (int pass = 0; pass < 2; pass++)
                 {
                     int b = pass == 0 ? _dom[i] : _dom2[i];
@@ -537,16 +745,44 @@ namespace SoftSway
                     _boneSlot[b] = slots.Count;
                     slots.Add(b);
                 }
-            }
             _slotBone = slots.ToArray();
             _slotCount = _slotBone.Length;
-            _indMesh = new Vector3[Mathf.Max(1, _slotCount) * SoftFleshDeformer.MaxActive];
-            _indRad = new float[Mathf.Max(1, _slotCount) * SoftFleshDeformer.MaxActive];
+            int sc = Mathf.Max(1, _slotCount);
+
+            // bounding sphere per slot (rest pose, padded for expressions and blending)
+            _slotCenter = new Vector3[sc];
+            _slotRadius = new float[sc];
+            var smin = new Vector3[sc];
+            var smax = new Vector3[sc];
+            var sany = new bool[sc];
+            for (int i = 0; i < N; i++)
+            {
+                int s = _dom[i] < boneCount ? _boneSlot[_dom[i]] : -1;
+                if (s < 0) continue;
+                if (!sany[s]) { smin[s] = _base[i]; smax[s] = _base[i]; sany[s] = true; }
+                else { smin[s] = Vector3.Min(smin[s], _base[i]); smax[s] = Vector3.Max(smax[s], _base[i]); }
+            }
+            for (int s = 0; s < sc; s++)
+            {
+                _slotCenter[s] = (smin[s] + smax[s]) * 0.5f;
+                _slotRadius[s] = sany[s] ? (smax[s] - smin[s]).magnitude * 0.6f + 1e-4f : 0f;
+            }
+
+            int ca = sc * SoftFleshDeformer.MaxActive, cb = sc * SoftFleshDeformer.MaxBoxes;
+            _capA = new Vector3[ca];
+            _capB = new Vector3[ca];
+            _capR = new float[ca];
+            _toMesh = new float[sc];
+            _slotCaps = new int[ca];
+            _slotCapCount = new int[sc];
+            _boxM = new Matrix4x4[cb];
+            _slotBoxes = new int[cb];
+            _slotBoxCount = new int[sc];
 
             // ---- simulation and output buffers
             _rest = (Vector3[])_base.Clone();
-            _dent = new float[N];
-            _dentVel = new float[N];
+            _dent = new Vector3[N];
+            _dentVel = new Vector3[N];
             _disp = new Vector3[N];
             _accN = new Vector3[N];
             _restAccN = new Vector3[N];
@@ -579,12 +815,12 @@ namespace SoftSway
             Deformed = false;
         }
 
-        public void Tick(FleshSettings s, FleshSpring[] springs, Vector3[] indPos, float[] indRad, int indCount,
-                         float dt, bool wake)
+        public void Tick(FleshSpring[] springs, Contacts c, float dentScale, float squish, float recovery,
+                         float torso, float dt, bool wake)
         {
             if (!Valid) return;
 
-            // Which spring groups on this mesh are moving, and their offset in mesh space.
+            // ---- which spring groups on this mesh are moving, and their offset in mesh space
             bool anySpring = false;
             for (int g = 0; g < SoftFleshDeformer.SpringCount; g++)
             {
@@ -598,49 +834,34 @@ namespace SoftSway
                 anySpring = true;
             }
 
-            // Touch points close enough to this mesh to matter.
-            int active = 0;
-            if (indCount > 0)
+            // ---- colliders near this mesh
+            Bounds bounds = _r.bounds;
+            int active = 0, activeBoxes = 0;
+            for (int k = 0; k < c.Count && active < _active.Length; k++)
             {
-                Bounds bounds = _r.bounds;
-                for (int k = 0; k < indCount && active < _active.Length; k++)
-                    if (bounds.SqrDistance(indPos[k]) < indRad[k] * indRad[k]) _active[active++] = k;
+                float reach = c.R[k] * BulgeOuter;
+                if (SegmentBoundsSqr(bounds, c.A[k], c.B[k]) < reach * reach) _active[active++] = k;
+            }
+            float band = torso * BoxBandTorso;
+            for (int b = 0; b < c.BoxCount && activeBoxes < _activeBox.Length; b++)
+            {
+                float reach = StudioColliders.BoxRadius[b] + band;
+                if (bounds.SqrDistance(StudioColliders.BoxCenter[b]) < reach * reach) _activeBox[activeBoxes++] = b;
             }
 
-            // Sleep: nothing pressing, every spring and dent settled.
-            if (active == 0 && !anySpring && _liveDents == 0 && !wake)
+            // ---- sleep: nothing near, every spring and dent settled
+            if (active == 0 && activeBoxes == 0 && !anySpring && _liveDents == 0 && !wake)
             {
                 if (Deformed) WriteRest();
                 return;
             }
 
-            if (active > 0)
-            {
-                RefreshRestIfBlendChanged();
-                for (int slot = 0; slot < _slotCount; slot++)
-                {
-                    Transform bone = _bones[_slotBone[slot]];
-                    int row = slot * SoftFleshDeformer.MaxActive;
-                    if (bone == null)
-                    {
-                        for (int a = 0; a < active; a++) _indRad[row + a] = 0f;
-                        continue;
-                    }
-                    Matrix4x4 m = _invBind[_slotBone[slot]] * bone.worldToLocalMatrix;
-                    float toMesh = m.MultiplyVector(Vector3.up).magnitude;
-                    for (int a = 0; a < active; a++)
-                    {
-                        _indMesh[row + a] = m.MultiplyPoint3x4(indPos[_active[a]]);
-                        _indRad[row + a] = indRad[_active[a]] * toMesh;
-                    }
-                }
-            }
+            bool contacts = active > 0 || activeBoxes > 0;
+            if (contacts) PrepareContacts(c, active, activeBoxes, band);
 
-            float depth = s.TouchDepth * DentMax;
-            float f = 0.8f + 3.2f * s.TouchRecovery;        // recovery frequency, Hz
+            float f = 0.8f + 3.2f * recovery;  // dent recovery frequency, Hz
             float w = 2f * Mathf.PI * f;
             float kRec = w * w, cRec = 2f * 0.45f * w;
-            bool dentsWanted = s.TouchEnabled;
 
             int live = 0;
             for (int k = 0; k < _canonCount; k++)
@@ -649,49 +870,15 @@ namespace SoftSway
                 float lockW = _lock[v];
                 if (lockW <= 0f) { _disp[v] = Vector3.zero; continue; }
 
-                Vector3 d = Vector3.zero;
-
-                // ---- Touch / Dent
-                float x = _dent[v], vel = _dentVel[v];
-                if (active > 0 || x != 0f || vel != 0f)
+                Vector3 x = _dent[v], vel = _dentVel[v];
+                if (contacts || x.sqrMagnitude > 0f || vel.sqrMagnitude > 0f)
                 {
-                    float target = 0f;
-                    if (active > 0 && dentsWanted)
-                    {
-                        int slot = _dom[v] < _boneSlot.Length ? _boneSlot[_dom[v]] : -1;
-                        int slot2 = _dom2[v] >= 0 && _dom2[v] < _boneSlot.Length ? _boneSlot[_dom2[v]] : -1;
-                        if (slot >= 0)
-                        {
-                            int row = slot * SoftFleshDeformer.MaxActive;
-                            int row2 = slot2 * SoftFleshDeformer.MaxActive;
-                            float w1 = _domW[v], w2 = 1f - w1;
-                            Vector3 p = _rest[v];
-                            for (int a = 0; a < active; a++)
-                            {
-                                float r = _indRad[row + a];
-                                Vector3 centre = _indMesh[row + a];
-                                if (slot2 >= 0 && _indRad[row2 + a] > 0f)
-                                {
-                                    // Inverse of linear blend skinning, top two bones.
-                                    centre = centre * w1 + _indMesh[row2 + a] * w2;
-                                    r = r * w1 + _indRad[row2 + a] * w2;
-                                }
-                                if (r <= 0f) continue;
-                                Vector3 diff = p - centre;
-                                float d2 = diff.sqrMagnitude;
-                                if (d2 >= r * r) continue;
-                                float q = 1f - Mathf.Sqrt(d2) / r;           // 0 at rim, 1 at centre
-                                float t = r * depth * q * q * (3f - 2f * q);  // smoothstep falloff
-                                if (t > target) target = t;
-                            }
-                        }
-                        target *= lockW;
-                    }
+                    Vector3 target = contacts ? ContactTarget(v, c, dentScale, squish, torso, band) * lockW : Vector3.zero;
 
-                    if (target >= x)
+                    if (target.sqrMagnitude >= x.sqrMagnitude && target.sqrMagnitude > 0f)
                     {
-                        x = target;   // the skin never lets a finger pass through
-                        vel = 0f;
+                        x = target;   // pressing: the skin never lets a collider pass through
+                        vel = Vector3.zero;
                     }
                     else if (dt > 0f)
                     {
@@ -699,22 +886,20 @@ namespace SoftSway
                         x += vel * dt;
                     }
 
-                    if (target == 0f && Mathf.Abs(x) < 1e-6f && Mathf.Abs(vel) < 1e-5f)
+                    if (target.sqrMagnitude == 0f && x.sqrMagnitude < 1e-12f && vel.sqrMagnitude < 1e-10f)
                     {
-                        x = 0f;
-                        vel = 0f;
+                        x = Vector3.zero;
+                        vel = Vector3.zero;
                     }
                     else live++;
 
                     _dent[v] = x;
                     _dentVel[v] = vel;
-                    d -= _weldN[v] * x;
                 }
 
-                // ---- Limb Jelly / Face Wobble
+                Vector3 d = x;
                 int g = _group[v];
                 if (g >= 0 && _groupLive[g]) d += _groupOff[g] * (_groupW[v] * lockW);
-
                 _disp[v] = d;
             }
             _liveDents = live;
@@ -732,6 +917,199 @@ namespace SoftSway
             Deformed = true;
         }
 
+        /// <summary>Colliders into each slot's mesh space, and a culled list per slot.</summary>
+        private void PrepareContacts(Contacts c, int active, int activeBoxes, float band)
+        {
+            RefreshRestIfBlendChanged();
+            const int MA = SoftFleshDeformer.MaxActive, MB = SoftFleshDeformer.MaxBoxes;
+            for (int slot = 0; slot < _slotCount; slot++)
+            {
+                _slotCapCount[slot] = 0;
+                _slotBoxCount[slot] = 0;
+                int bi = _slotBone[slot];
+                Transform bone = _bones[bi];
+                int row = slot * MA;
+                if (bone == null)
+                {
+                    for (int a = 0; a < active; a++) _capR[row + a] = 0f;
+                    continue;
+                }
+                Matrix4x4 m = _invBind[bi] * bone.worldToLocalMatrix;       // world -> mesh
+                float toMesh = m.MultiplyVector(Vector3.up).magnitude;
+                _toMesh[slot] = toMesh;
+                Vector3 sc = _slotCenter[slot];
+                float sr = _slotRadius[slot];
+
+                for (int a = 0; a < active; a++)
+                {
+                    int k = _active[a];
+                    Vector3 pa = m.MultiplyPoint3x4(c.A[k]), pb = m.MultiplyPoint3x4(c.B[k]);
+                    float r = c.R[k] * toMesh;
+                    _capA[row + a] = pa;
+                    _capB[row + a] = pb;
+                    _capR[row + a] = r;
+                    float reach = r * BulgeOuter + sr;
+                    if (SegmentPointSqr(pa, pb, sc) < reach * reach) _slotCaps[row + _slotCapCount[slot]++] = a;
+                }
+
+                if (activeBoxes == 0) continue;
+                Matrix4x4 meshToWorld = bone.localToWorldMatrix * _bind[bi];
+                int brow = slot * MB;
+                for (int a = 0; a < activeBoxes; a++)
+                {
+                    int b = _activeBox[a];
+                    Matrix4x4 bm = StudioColliders.BoxWorldToLocal[b] * meshToWorld; // mesh -> box (world units)
+                    _boxM[brow + a] = bm;
+                    float reach = sr / toMesh + band;
+                    if (BoxSigned(bm.MultiplyPoint3x4(sc), StudioColliders.BoxHalf[b]) < reach)
+                        _slotBoxes[brow + _slotBoxCount[slot]++] = a;
+                }
+            }
+        }
+
+        /// <summary>Where this vertex wants to be pushed by everything touching it (mesh space).</summary>
+        private Vector3 ContactTarget(int v, Contacts c, float dentScale, float squish, float torso, float band)
+        {
+            const int MA = SoftFleshDeformer.MaxActive, MB = SoftFleshDeformer.MaxBoxes;
+            int s1 = _dom[v] < _boneSlot.Length ? _boneSlot[_dom[v]] : -1;
+            if (s1 < 0) return Vector3.zero;
+            int s2 = _dom2[v] >= 0 && _dom2[v] < _boneSlot.Length ? _boneSlot[_dom2[v]] : -1;
+            float w1 = _domW[v], w2 = 1f - w1;
+            int row1 = s1 * MA, row2 = s2 * MA;
+            Vector3 p = _rest[v];
+            Vector3 n = _weldN[v];
+            float toMesh = _toMesh[s1];
+
+            float dent = 0f, bulge = 0f;
+            Vector3 spread = Vector3.zero;
+
+            // ---- capsules (hands, bodies, Studio spheres/capsules)
+            int count = _slotCapCount[s1];
+            for (int j = 0; j < count; j++)
+            {
+                int a = _slotCaps[row1 + j];
+                Vector3 pa = _capA[row1 + a], pb = _capB[row1 + a];
+                float r = _capR[row1 + a];
+                if (s2 >= 0 && _capR[row2 + a] > 0f)
+                {
+                    // Inverse of linear blend skinning, top two bones.
+                    pa = pa * w1 + _capA[row2 + a] * w2;
+                    pb = pb * w1 + _capB[row2 + a] * w2;
+                    r = r * w1 + _capR[row2 + a] * w2;
+                }
+                if (r <= 0f) continue;
+                Vector3 centre = ClosestOnSegment(pa, pb, p);
+                Vector3 diff = p - centre;
+                float d2 = diff.sqrMagnitude;
+                float outer = r * BulgeOuter;
+                if (d2 >= outer * outer) continue;
+                float dist = Mathf.Sqrt(d2);
+                int k = _active[a];
+
+                if (dist < r)
+                {
+                    float pen = r - dist;                                   // how far inside the collider
+                    float penWorld = pen / toMesh;
+                    if (penWorld > c.Pen[k]) c.Pen[k] = penWorld;
+                    float t = Mathf.Min(SoftPen(pen, r * SoftEdge), r * DentCap) * dentScale;
+                    if (t > dent)
+                    {
+                        dent = t;
+                        // squish: skin slides away from the contact centre across the surface
+                        Vector3 tangent = diff - n * Vector3.Dot(diff, n);
+                        float tl = tangent.magnitude;
+                        spread = tl > 1e-6f ? tangent * (t * 0.35f * squish / tl) : Vector3.zero;
+                    }
+                }
+                else if (squish > 0f)
+                {
+                    // bulge: a soft ring rises around a collider that is pressing in (sized by last frame)
+                    float pressed = Mathf.Min(c.PrevPen[k] * toMesh, r * DentCap);
+                    if (pressed > 0f)
+                    {
+                        float u = (dist - r) / (outer - r);
+                        bulge += pressed * dentScale * squish * 0.35f * Mathf.Sin(u * Mathf.PI);
+                    }
+                }
+            }
+
+            // ---- Studio boxes
+            int boxes = _slotBoxCount[s1];
+            if (boxes > 0)
+            {
+                int brow1 = s1 * MB, brow2 = s2 * MB;
+                float cap = torso * BoxCapTorso;
+                for (int j = 0; j < boxes; j++)
+                {
+                    int a = _slotBoxes[brow1 + j];
+                    int b = _activeBox[a];
+                    Vector3 q = _boxM[brow1 + a].MultiplyPoint3x4(p);
+                    if (s2 >= 0) q = q * w1 + _boxM[brow2 + a].MultiplyPoint3x4(p) * w2;
+                    float sd = BoxSigned(q, StudioColliders.BoxHalf[b]);     // world units, < 0 inside
+                    if (sd < 0f)
+                    {
+                        float pen = -sd;
+                        if (pen > c.BoxPen[b]) c.BoxPen[b] = pen;
+                        float t = Mathf.Min(SoftPen(pen, band * 0.25f), cap) * dentScale * toMesh;
+                        if (t > dent) { dent = t; spread = Vector3.zero; }
+                    }
+                    else if (sd < band && squish > 0f)
+                    {
+                        float pressed = Mathf.Min(c.BoxPrevPen[b], cap);
+                        if (pressed > 0f)
+                            bulge += pressed * toMesh * dentScale * squish * 0.3f * Mathf.Sin(sd / band * Mathf.PI);
+                    }
+                }
+            }
+
+            if (dent > 0f) return spread - n * dent;
+            if (bulge > 0f) return n * Mathf.Min(bulge, torso * 0.03f * toMesh * Mathf.Max(1f, dentScale));
+            return Vector3.zero;
+        }
+
+        /// <summary>Penetration with a rounded start, so dents have no hard rim.</summary>
+        private static float SoftPen(float pen, float soft)
+        {
+            if (soft <= 0f) return pen;
+            return pen < soft ? pen * pen / (2f * soft) : pen - soft * 0.5f;
+        }
+
+        private static Vector3 ClosestOnSegment(Vector3 a, Vector3 b, Vector3 p)
+        {
+            Vector3 ab = b - a;
+            float l2 = ab.sqrMagnitude;
+            if (l2 < 1e-12f) return a;
+            float t = Vector3.Dot(p - a, ab) / l2;
+            return a + ab * (t < 0f ? 0f : t > 1f ? 1f : t);
+        }
+
+        private static float SegmentPointSqr(Vector3 a, Vector3 b, Vector3 p)
+        {
+            return (p - ClosestOnSegment(a, b, p)).sqrMagnitude;
+        }
+
+        /// <summary>Squared distance from a segment to an AABB (conservative: tests both ends and the middle).</summary>
+        private static float SegmentBoundsSqr(Bounds bounds, Vector3 a, Vector3 b)
+        {
+            float d = bounds.SqrDistance(a);
+            float e = bounds.SqrDistance(b);
+            float m = bounds.SqrDistance((a + b) * 0.5f);
+            float best = d < e ? d : e;
+            if (m < best) best = m;
+            if (best > 0f) best = Mathf.Max(0f, Mathf.Sqrt(best) - (b - a).magnitude * 0.25f);
+            return best * best;
+        }
+
+        /// <summary>Signed distance from a point to a box centred at the origin (negative inside).</summary>
+        private static float BoxSigned(Vector3 q, Vector3 half)
+        {
+            float x = Mathf.Abs(q.x) - half.x, y = Mathf.Abs(q.y) - half.y, z = Mathf.Abs(q.z) - half.z;
+            float ox = x > 0f ? x : 0f, oy = y > 0f ? y : 0f, oz = z > 0f ? z : 0f;
+            float outside = Mathf.Sqrt(ox * ox + oy * oy + oz * oz);
+            float inside = Mathf.Min(Mathf.Max(x, Mathf.Max(y, z)), 0f);
+            return outside + inside;
+        }
+
         /// <summary>Exact original vertices and normals back on the clone (used before sleeping).</summary>
         private void WriteRest()
         {
@@ -739,8 +1117,8 @@ namespace SoftSway
             {
                 _outV[i] = _base[i];
                 _disp[i] = Vector3.zero;
-                _dent[i] = 0f;
-                _dentVel[i] = 0f;
+                _dent[i] = Vector3.zero;
+                _dentVel[i] = Vector3.zero;
             }
             _clone.SetVertices(_outV);
             if (_hasNormals)
@@ -797,7 +1175,7 @@ namespace SoftSway
 
         /// <summary>
         /// Blendshapes (facial expressions, mouth shapes) move the real surface. Rebuild the rest
-        /// positions touch tests use whenever any weight changed.
+        /// positions contact tests use whenever any weight changed.
         /// </summary>
         private void RefreshRestIfBlendChanged()
         {

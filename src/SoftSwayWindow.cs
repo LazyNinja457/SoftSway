@@ -218,7 +218,13 @@ namespace SoftSway
             changed |= Toggle(ref f.TouchEnabled, " Hands press into the skin",
                 "Fingertips and palms of other characters push the skin in, and it springs back softly.");
             GUI.enabled = _selected.Settings.Enabled && f.TouchEnabled;
-            changed |= Slider("Dent depth", "How deep a touch presses in.", ref f.TouchDepth, 0f, 2f, 1f);
+            changed |= Toggle(ref f.TouchBodies, " Bodies collide too",
+                "Other characters' thighs, hips, belly, chest, breasts and arms press in, not only their hands.");
+            if (StudioAPI.InsideStudio)
+                changed |= Toggle(ref f.TouchItems, " Studio items press in",
+                    "Items you marked as colliders (below) flatten the skin when the body rests on or pushes into them.");
+            changed |= Slider("Dent depth", "How deep things press in. 1 = a bit stronger than real, 3 = extreme.", ref f.TouchDepth, 0f, 3f, 1f);
+            changed |= Slider("Squish", "Skin spreads away from a press and bulges up around it (and between grabbing fingers).", ref f.TouchSquish, 0f, 3f, 1f);
             changed |= Slider("Spring back", "How fast the dent recovers. Low = slow and gooey, high = quick and firm.", ref f.TouchRecovery, 0f, 2f, 1f);
             changed |= Toggle(ref f.TouchSelf, " Own hands too", "Also dent from this character's own hands (can trigger while arms rest on the body).");
             GUI.enabled = _selected.Settings.Enabled;
@@ -227,14 +233,21 @@ namespace SoftSway
             changed |= Toggle(ref f.FaceEnabled, " Cheeks wobble with head movement",
                 "Cheeks lag a little behind fast head motion and settle back.");
             GUI.enabled = _selected.Settings.Enabled && f.FaceEnabled;
-            changed |= Slider("Amount", "Size of the cheek wobble.", ref f.FaceAmount, 0f, 2f, 1f);
+            changed |= Slider("Amount", "Size of the cheek wobble.", ref f.FaceAmount, 0f, 3f, 1f);
             GUI.enabled = _selected.Settings.Enabled;
 
             GUILayout.Label(B("Limb Jelly"), _header);
             changed |= Toggle(ref f.LimbEnabled, " Thighs, calves and upper arms jiggle",
                 "Flesh on the limbs lags behind quick movement and wobbles back.");
             GUI.enabled = _selected.Settings.Enabled && f.LimbEnabled;
-            changed |= Slider("Amount", "Size of the limb jiggle.", ref f.LimbAmount, 0f, 2f, 1f);
+            changed |= Slider("Amount", "Size of the limb jiggle.", ref f.LimbAmount, 0f, 3f, 1f);
+            GUI.enabled = _selected.Settings.Enabled;
+
+            GUILayout.Label(B("Impact Ripple"), _header);
+            changed |= Toggle(ref f.RippleEnabled, " Hits send a wobble through the body",
+                "A fast touch or body hit shakes the belly, butt, thighs and breasts around the contact. Works with Touch / Dent.");
+            GUI.enabled = _selected.Settings.Enabled && f.RippleEnabled;
+            changed |= Slider("Amount", "Size of the ripple.", ref f.RippleAmount, 0f, 3f, 1f);
             GUI.enabled = _selected.Settings.Enabled;
 
             if (changed)
@@ -262,11 +275,61 @@ namespace SoftSway
                 GUILayout.EndHorizontal();
             }
 
+            if (StudioAPI.InsideStudio) DrawStudioItems();
+
             SoftFleshDeformer d = _selected.Flesh;
             string state = d == null || !d.HasClones ? "not in use"
                 : (d.Active ? "active" : "sleeping") + "  (body " + d.BodyVertexCount + ", face " + d.FaceVertexCount + " vertices)";
             GUILayout.Label("Mesh: " + state, _small);
         }
+
+        private void DrawStudioItems()
+        {
+            GUILayout.Label(B("Studio item colliders") + "  (" + StudioColliders.Entries.Count + " in scene)", _header);
+            Studio.OCIItem item = null;
+            foreach (Studio.ObjectCtrlInfo o in StudioAPI.GetSelectedObjects())
+            {
+                item = o as Studio.OCIItem;
+                if (item != null) break;
+            }
+            if (item == null)
+            {
+                GUILayout.Label("Select an item in the Studio workspace to make it a collider.", _small);
+                return;
+            }
+
+            string name = item.treeNodeObject != null ? item.treeNodeObject.textName : "item";
+            StudioColliders.Entry e = StudioColliders.Find(item);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(name.Replace("<", "(").Replace(">", ")"), GUILayout.ExpandWidth(true));
+            if (e == null)
+            {
+                if (GUILayout.Button(new GUIContent("Make collider", "Fit a box around this item."), GUILayout.Width(110f)))
+                {
+                    StudioColliders.Add(item, ColliderShape.Box);
+                    Flash("Collider added. Tick \"Studio items press in\" on each character that should react.");
+                }
+            }
+            else if (GUILayout.Button("Remove", GUILayout.Width(80f)))
+            {
+                StudioColliders.Remove(item);
+                e = null;
+            }
+            GUILayout.EndHorizontal();
+            if (e == null) return;
+
+            int shape = GUILayout.Toolbar((int)e.Shape, ShapeNames);
+            if (shape != (int)e.Shape) e.Shape = (ColliderShape)shape;
+            float size = e.Size;
+            if (Slider("Size", "Shrink or grow the fitted shape. Shrink it when skin dents before touching the item.", ref size, 0.5f, 1.5f, 1f))
+                e.Size = size;
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Box: flat things (beds, floors, tables). Sphere / Capsule: balls, poles, rounded props.", _small);
+            if (GUILayout.Button(new GUIContent("Refit", "Fit the shape again after changing the item."), GUILayout.Width(60f))) StudioColliders.Fit(e);
+            GUILayout.EndHorizontal();
+        }
+
+        private static readonly string[] ShapeNames = { "Box", "Sphere", "Capsule" };
 
         private void ImpulseToggle(int which, string label)
         {

@@ -313,6 +313,12 @@ namespace SoftSway
                 d.TestDent();
                 Flash("Testing: watch her left breast. Result is written to the log.");
             }
+            GUI.enabled = d != null && d.HasClones;
+            if (GUILayout.Button(new GUIContent("Diagnose", "Writes a report to the log: where the skin really is, and how far each hand, finger and item is from it.")))
+            {
+                d.Diagnose();
+                Flash("Diagnose report written to output_log.txt. Pose the problem first, then press it.");
+            }
             GUI.enabled = _selected.Settings.Enabled;
             GUILayout.EndHorizontal();
         }

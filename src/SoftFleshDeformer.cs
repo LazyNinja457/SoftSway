@@ -193,6 +193,9 @@ namespace SoftSway
         private bool _testLogged = true;
 
         /// <summary>Press a test collider into the left breast for two seconds and log what happened.</summary>
+        private bool _diagnose;
+        public void Diagnose() { _diagnose = true; _wake = true; }
+
         public void TestDent()
         {
             _testUntil = Time.time + 2f;
@@ -396,6 +399,22 @@ namespace SoftSway
             if (ripple) Ripple(self, s, scale, limbs, face);
             _c.Commit();
 
+            if (_diagnose)
+            {
+                _diagnose = false;
+                try
+                {
+                    string head = "Diagnose (" + (_cha != null ? _cha.fileParam.fullname : "?") + "): touch " + s.TouchEnabled + ", own hands " + s.TouchSelf +
+                                  ", items " + s.TouchItems + ", ripple " + s.RippleEnabled + " " + s.RippleAmount.ToString("0.00") +
+                                  ", dent depth " + s.TouchDepth.ToString("0.00") + ", torso " + scale.ToString("0.###") + ", " + _c.Count + " colliders, " +
+                                  _c.BoxCount + " item boxes\n";
+                    string body = _body != null ? _body.Diagnose(_c, dentScale, s.TouchSquish, scale) : "no body mesh\n";
+                    string faceR = _face != null ? _face.Diagnose(_c, dentScale, s.TouchSquish, scale) : "no face mesh\n";
+                    SoftSwayPlugin.Log.LogInfo(head + body + faceR);
+                }
+                catch (System.Exception e) { SoftSwayPlugin.Log.LogWarning("Diagnose failed: " + e); }
+            }
+
             if (testing && !_testLogged && Time.time > _testUntil - 1f)
             {
                 _testLogged = true; // once, halfway through the test
@@ -443,14 +462,15 @@ namespace SoftSway
             for (int i = 0; i < _c.Count; i++)
             {
                 if (_c.Part[i] >= 0) continue; // own body pressing itself: no slaps from posing
-                float speed = _c.Impact(i, minSpeed, minRate);
+                bool item = _c.Key[i] >= 100000;  // items are dragged with the mouse: slower than a slap
+                float speed = _c.Impact(i, item ? minSpeed * 0.5f : minSpeed, item ? minRate * 0.5f : minRate);
                 if (speed <= 0f) continue;
                 _c.Fired(i);
                 Hit(self, s, scale, limbs, face, _c.HitPoint[i], _c.Vel[i], speed);
             }
             for (int b = 0; b < _c.BoxCount; b++)
             {
-                float speed = _c.BoxImpact(b, minSpeed, minRate);
+                float speed = _c.BoxImpact(b, minSpeed * 0.5f, minRate * 0.5f);
                 if (speed <= 0f) continue;
                 _c.BoxFired(b);
                 Hit(self, s, scale, limbs, face, _c.BoxHitPoint[b], _c.BoxVel[b], speed);
@@ -1377,8 +1397,98 @@ namespace SoftSway
         }
 
         /// <summary>Colliders into each slot's mesh space, and a culled list per slot.</summary>
+        private int _preparedFrame = -1;
+
+        /// <summary>
+        /// Diagnose button: compare where we think the skin is with where Unity actually draws it, and report
+        /// every collider's distance to the real skin and the dent it produces. Allocates; never per frame.
+        /// </summary>
+        public string Diagnose(Contacts c, float dentScale, float squish, float torso)
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.Append(_r.name).Append(": ").Append(N).Append(" verts, mesh ").Append(Valid ? "is ours" : "REPLACED by something else")
+              .Append(", spacing ").Append((_spacing / Mathf.Max(MeshPerWorld(), 1e-6f) / torso * 100f).ToString("0.0")).Append("% torso")
+              .Append(", mesh/world ").Append(MeshPerWorld().ToString("0.###")).Append('\n');
+
+            // 1. what is really on the GPU mesh right now vs what we wrote
+            var now = new List<Vector3>(N);
+            _clone.GetVertices(now);
+            float maxOut = 0f, maxMine = 0f;
+            for (int i = 0; i < N && i < now.Count; i++)
+            {
+                maxOut = Mathf.Max(maxOut, (now[i] - _base[i]).magnitude);
+                maxMine = Mathf.Max(maxMine, (_outV[i] - _base[i]).magnitude);
+            }
+            float mpw = Mathf.Max(MeshPerWorld(), 1e-6f);
+            sb.Append("  written displacement max ").Append((maxMine / mpw / torso * 100f).ToString("0.00"))
+              .Append("% torso, read back ").Append((maxOut / mpw / torso * 100f).ToString("0.00")).Append("% torso\n");
+
+            // 2. skinning check: our mesh->world against Unity's own skinned result
+            var baked = new Mesh();
+            _r.BakeMesh(baked);
+            var bv = new List<Vector3>(N);
+            baked.GetVertices(bv);
+            Object.Destroy(baked);
+            Transform rt = _r.transform;
+            Matrix4x4 noScale = Matrix4x4.TRS(rt.position, rt.rotation, Vector3.one);
+            Matrix4x4 withScale = rt.localToWorldMatrix;
+            var bakedWorld = new Vector3[N];
+            float errA = 0f, errB = 0f; int nErr = 0;
+            for (int k = 0; k < _canonCount && bv.Count == N; k++)
+            {
+                int v = _canon[k];
+                Transform bone = _dom[v] < _bones.Length ? _bones[_dom[v]] : null;
+                if (bone == null || _domW[v] < 0.95f) continue;
+                Vector3 mine = (bone.localToWorldMatrix * _bind[_dom[v]]).MultiplyPoint3x4(_rest[v] + _disp[v]);
+                errA += (noScale.MultiplyPoint3x4(bv[v]) - mine).magnitude;
+                errB += (withScale.MultiplyPoint3x4(bv[v]) - mine).magnitude;
+                nErr++;
+            }
+            bool useScale = errB < errA;
+            for (int i = 0; i < N && bv.Count == N; i++) bakedWorld[i] = (useScale ? withScale : noScale).MultiplyPoint3x4(bv[i]);
+            if (nErr > 0)
+                sb.Append("  skinning check (").Append(nErr).Append(" verts): our position vs drawn, mean error ")
+                  .Append((Mathf.Min(errA, errB) / nErr / torso * 100f).ToString("0.00")).Append("% torso")
+                  .Append(useScale ? " (bake with scale)" : "").Append('\n');
+
+            // 3. every collider: distance to the real skin, and what we do about it
+            bool prepared = _preparedFrame == Time.frameCount;
+            float band = torso * BoxBandTorso;
+            for (int k = 0; k < c.Count; k++)
+            {
+                int key = c.Key[k];
+                string kind = key >= 100000 ? "item" : key == 99999 ? "test" : c.IsHand(k) ? (c.Self[k] ? "own hand" : "hand") : (c.Part[k] >= 0 ? "own body" : "body");
+                float best = float.MaxValue; int bi = -1;
+                for (int k2 = 0; k2 < _canonCount; k2++)
+                {
+                    int v = _canon[k2];
+                    Vector3 q = ClosestOnSegment(c.A[k], c.B[k], bakedWorld[v]);
+                    float d = (bakedWorld[v] - q).sqrMagnitude;
+                    if (d < best) { best = d; bi = v; }
+                }
+                if (bi < 0) continue;
+                float gap = Mathf.Sqrt(best) - c.R[k]; // < 0: the collider is inside the drawn skin
+                if (gap > torso * 0.1f) continue;      // far away: not interesting
+                string bone = _dom[bi] < _bones.Length && _bones[_dom[bi]] != null ? _bones[_dom[bi]].name : "?";
+                sb.Append("  ").Append(kind).Append(" #").Append(key % SoftFleshDeformer.KeyStride).Append(" r ")
+                  .Append((c.R[k] / torso * 100f).ToString("0.0")).Append("%  gap to skin ")
+                  .Append((gap / torso * 100f).ToString("0.0")).Append("%  nearest vertex on ").Append(bone);
+                if (prepared)
+                {
+                    Vector3 t = ContactTarget(bi, c, dentScale, squish, torso, band);
+                    sb.Append("  dent there ").Append((t.magnitude / mpw / torso * 100f).ToString("0.00")).Append('%');
+                    if (c.Self[k] && _handSkin[bi]) sb.Append(" (own hand skin: skipped)");
+                    if (_lock[bi] <= 0f) sb.Append(" (seam: locked)");
+                }
+                else sb.Append("  (no contacts prepared this frame)");
+                sb.Append('\n');
+            }
+            return sb.ToString();
+        }
+
         private void PrepareContacts(Contacts c, int active, int activeBoxes, float band)
         {
+            _preparedFrame = Time.frameCount;
             RefreshRestIfBlendChanged();
             const int MA = SoftFleshDeformer.MaxActive, MB = SoftFleshDeformer.MaxBoxes;
             for (int slot = 0; slot < _slotCount; slot++)

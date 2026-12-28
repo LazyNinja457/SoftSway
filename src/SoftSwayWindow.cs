@@ -226,7 +226,9 @@ namespace SoftSway
             changed |= Slider("Dent depth", "How deep things press in. 1 = a bit stronger than real, 3 = extreme.", ref f.TouchDepth, 0f, 3f, 1f);
             changed |= Slider("Squish", "Skin spreads away from a press and bulges up around it (and between grabbing fingers).", ref f.TouchSquish, 0f, 3f, 1f);
             changed |= Slider("Spring back", "How fast the dent recovers. Low = slow and gooey, high = quick and firm.", ref f.TouchRecovery, 0f, 2f, 1f);
-            changed |= Toggle(ref f.TouchSelf, " Own hands too", "Also dent from this character's own hands (can trigger while arms rest on the body).");
+            changed |= Toggle(ref f.TouchSelf, " Own hands too", "Her own fingers press into her own body (grabbing her breasts, hands on hips).");
+            changed |= Toggle(ref f.TouchSelfBody, " Own body presses itself",
+                "Her arms squeeze her breasts, breasts press together, thighs press together, calves press into thighs and butt when kneeling.");
             if (f.TouchEnabled && !f.TouchSelf && SoftSwayController.All.Count <= 1)
                 GUILayout.Label("Only one character here: tick \"Own hands too\" so her hands can squish her skin.", _small);
             GUI.enabled = _selected.Settings.Enabled;

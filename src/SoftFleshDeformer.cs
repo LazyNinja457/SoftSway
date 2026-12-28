@@ -102,6 +102,53 @@ namespace SoftSway
             new[] { "cf_s_forearm01_L", "cf_s_forearm02_L" }, new[] { "cf_s_forearm01_R", "cf_s_forearm02_R" },
             new string[0],
         };
+        // ---- self contact: which of her own skin regions each of her own body colliders may press.
+        // A part never presses itself or the joint it hangs from (armpit, hip, knee), so it can't dent itself.
+        internal const int RThighL = 0, RThighR = 1, RKneeL = 2, RKneeR = 3, RCalfL = 4, RCalfR = 5, RButtL = 6, RButtR = 7,
+            RBelly = 8, RChest = 9, RBustL = 10, RBustR = 11, RArmL = 12, RArmR = 13, RForeL = 14, RForeR = 15;
+        private static readonly string[][] RegionBones =
+        {
+            new[] { "cf_s_thigh01_L", "cf_s_thigh02_L" }, new[] { "cf_s_thigh01_R", "cf_s_thigh02_R" },
+            new[] { "cf_s_thigh03_L", "cf_s_kneeB_L", "cf_s_leg01_L" }, new[] { "cf_s_thigh03_R", "cf_s_kneeB_R", "cf_s_leg01_R" },
+            new[] { "cf_s_leg02_L", "cf_s_leg03_L", "cf_s_leg_L" }, new[] { "cf_s_leg02_R", "cf_s_leg03_R", "cf_s_leg_R" },
+            new[] { "cf_s_siri_L" }, new[] { "cf_s_siri_R" },
+            new[] { "cf_s_spine01", "cf_s_waist01", "cf_s_waist02" }, new[] { "cf_s_spine02", "cf_s_spine03" },
+            new[] { "cf_s_bust00_L", "cf_s_bust01_L", "cf_s_bust02_L", "cf_s_bust03_L", "cf_s_bnip01_L", "cf_s_bnip015_L", "cf_s_bnip02_L", "cf_s_bnip025_L" },
+            new[] { "cf_s_bust00_R", "cf_s_bust01_R", "cf_s_bust02_R", "cf_s_bust03_R", "cf_s_bnip01_R", "cf_s_bnip015_R", "cf_s_bnip02_R", "cf_s_bnip025_R" },
+            new[] { "cf_s_arm02_L", "cf_s_arm03_L" }, new[] { "cf_s_arm02_R", "cf_s_arm03_R" },
+            new[] { "cf_s_forearm01_L", "cf_s_forearm02_L", "cf_s_elbo_L", "cf_s_elboback_L" },
+            new[] { "cf_s_forearm01_R", "cf_s_forearm02_R", "cf_s_elbo_R", "cf_s_elboback_R" },
+        };
+        private static int M(params int[] r) { int m = 0; for (int i = 0; i < r.Length; i++) m |= 1 << r[i]; return m; }
+        // indexed like BodyA
+        internal static readonly int[] SelfMask =
+        {
+            M(RThighR, RKneeR, RCalfR, RArmL, RArmR, RForeL, RForeR),                    // thigh L
+            M(RThighL, RKneeL, RCalfL, RArmL, RArmR, RForeL, RForeR),                    // thigh R
+            M(RThighL, RThighR, RKneeR, RCalfR, RButtL, RButtR),                         // calf L (kneeling)
+            M(RThighL, RThighR, RKneeL, RCalfL, RButtL, RButtR),                         // calf R
+            M(RCalfL, RCalfR),                                                           // butt L (sitting on heels)
+            M(RCalfL, RCalfR),                                                           // butt R
+            M(RForeL, RForeR),                                                           // waist
+            M(RArmL, RArmR, RForeL, RForeR),                                             // belly
+            M(RArmL, RArmR, RForeL, RForeR),                                             // chest
+            M(RBustR, RArmL, RArmR, RForeL, RForeR),                                     // breast L
+            M(RBustL, RArmL, RArmR, RForeL, RForeR),                                     // breast R
+            M(RBustL, RBustR, RThighL, RThighR),                                         // upper arm L squeezes the breasts
+            M(RBustL, RBustR, RThighL, RThighR),                                         // upper arm R
+            M(RBustL, RBustR, RBelly, RChest, RThighL, RThighR, RButtL, RButtR),         // forearm L
+            M(RBustL, RBustR, RBelly, RChest, RThighL, RThighR, RButtL, RButtR),         // forearm R
+            0,                                                                           // dan: never on its owner
+        };
+
+        internal static int RegionOfBone(string name)
+        {
+            for (int r = 0; r < RegionBones.Length; r++)
+                for (int j = 0; j < RegionBones[r].Length; j++)
+                    if (name == RegionBones[r][j]) return r;
+            return -1;
+        }
+
         private readonly float[] _bodyFit = (float[])BodyR.Clone(); // radius x torso, fitted to this body
         private int _fitAttempts;
         private int _nextFitFrame;
@@ -182,7 +229,7 @@ namespace SoftSway
         }
 
         /// <summary>Adds this character's colliders (hands, and optionally the body) to a shared list.</summary>
-        public void CollectColliders(Contacts c, int owner, bool hands, bool bodies, bool self)
+        public void CollectColliders(Contacts c, int owner, bool hands, bool bodies, bool self, bool selfBody = false)
         {
             float scale = BodyScale;
             if (hands)
@@ -195,7 +242,7 @@ namespace SoftSway
                     Vector3 pb = b == null ? pa : Vector3.LerpUnclamped(pa, b.position, HandT[i]);
                     c.Add(pa, pb, HandR[i] * scale, owner * KeyStride + i, self);
                 }
-            if (!bodies) return;
+            if (!bodies && !selfBody) return;
             if (_fitAttempts < 3 && Time.frameCount >= _nextFitFrame) FitBodyColliders();
             bool dan = false;
             try { dan = _cha.fileStatus.visibleSonAlways || (_cha.sex == 0 && _cha.fileStatus.visibleSon); }
@@ -205,7 +252,8 @@ namespace SoftSway
                 Transform a = _bodyA[i];
                 if (a == null || (i == DanCollider && !dan)) continue;
                 Transform b = _bodyB[i];
-                c.Add(a.position, b != null ? b.position : a.position, _bodyFit[i] * scale, owner * KeyStride + BodyKeyOffset + i, false);
+                c.Add(a.position, b != null ? b.position : a.position, _bodyFit[i] * scale, owner * KeyStride + BodyKeyOffset + i, false,
+                      selfBody ? i : -1);
             }
         }
 
@@ -383,6 +431,7 @@ namespace SoftSway
             float minRate = scale * 0.25f;   // pushing deeper this fast also counts as a hit
             for (int i = 0; i < _c.Count; i++)
             {
+                if (_c.Part[i] >= 0) continue; // own body pressing itself: no slaps from posing
                 float speed = _c.Impact(i, minSpeed, minRate);
                 if (speed <= 0f) continue;
                 _c.Fired(i);
@@ -446,9 +495,10 @@ namespace SoftSway
                 SoftSwayController c = all[i];
                 if (c == null || c.Flesh == null || c.ChaControl == null || !c.ChaControl.visibleAll) continue;
                 bool own = c == self;
-                if (own && !s.TouchSelf) continue;
-                // Never collide with our own body capsules: they sit inside our own skin.
-                c.Flesh.CollectColliders(_c, i, true, s.TouchBodies && !own, own);
+                if (own && !s.TouchSelf && !s.TouchSelfBody) continue;
+                // Our own body capsules sit inside our own skin: they only press the regions SelfMask allows.
+                if (own) c.Flesh.CollectColliders(_c, i, s.TouchSelf, false, true, s.TouchSelfBody);
+                else c.Flesh.CollectColliders(_c, i, true, s.TouchBodies, false);
             }
 
             if (s.TouchItems && KKAPI.Studio.StudioAPI.InsideStudio)
@@ -553,6 +603,7 @@ namespace SoftSway
         public readonly float[] PrevPen = new float[Max];  // ... last frame (matched by key)
         public readonly int[] Key = new int[Max];
         public readonly bool[] Self = new bool[Max];  // this character's own hands
+        public readonly int[] Part = new int[Max];     // >= 0: this character's own body collider (index into SelfMask)
         public int Count;
 
         public readonly Vector3[] HitPoint = new Vector3[Max];  // world point of the deepest contact
@@ -580,10 +631,11 @@ namespace SoftSway
             BoxCount = 0;
         }
 
-        public void Add(Vector3 a, Vector3 b, float r, int key, bool self)
+        public void Add(Vector3 a, Vector3 b, float r, int key, bool self, int part = -1)
         {
             if (Count >= Max) return;
             Self[Count] = self;
+            Part[Count] = part;
             A[Count] = a;
             B[Count] = b;
             R[Count] = r;
@@ -799,6 +851,7 @@ namespace SoftSway
         private float[] _slotRadius;
         private int _slotCount;
 
+        private int[] _region;      // self-contact region of each vertex (-1 = none)
         private bool[] _handSkin;   // hand / wrist / forearm skin: never dented by its own hand colliders
         private sbyte[] _group;     // spring group per vertex (-1 none)
         private float[] _groupW;
@@ -961,14 +1014,19 @@ namespace SoftSway
             for (int b = 0; b < boneCount; b++)
                 handBone[b] = _bones[b] != null && IsHandBone(_bones[b].name);
             _handSkin = new bool[N];
+            var boneRegion = new int[boneCount];
+            for (int b = 0; b < boneCount; b++)
+                boneRegion[b] = _bones[b] == null ? -1 : SoftFleshDeformer.RegionOfBone(_bones[b].name);
+            _region = new int[N];
 
             var sums = new float[SoftFleshDeformer.SpringCount];
             for (int i = 0; i < N; i++)
             {
-                if (w == null || w.Length != N) { _dom[i] = 0; _dom2[i] = -1; _domW[i] = 1f; _group[i] = -1; continue; }
+                if (w == null || w.Length != N) { _dom[i] = 0; _dom2[i] = -1; _domW[i] = 1f; _group[i] = -1; _region[i] = -1; continue; }
                 BoneWeight bw = w[i];
                 TopTwo(bw, out _dom[i], out _dom2[i], out _domW[i]);
                 _handSkin[i] = _dom[i] < boneCount && handBone[_dom[i]];
+                _region[i] = _dom[i] < boneCount ? boneRegion[_dom[i]] : -1;
                 for (int g = 0; g < sums.Length; g++) sums[g] = 0f;
                 AddGroup(sums, boneGroup, bw.boneIndex0, bw.weight0);
                 AddGroup(sums, boneGroup, bw.boneIndex1, bw.weight1);
@@ -1281,6 +1339,8 @@ namespace SoftSway
                 if (r <= 0f) continue;
                 int k = _active[a];
                 if (c.Self[k] && _handSkin[v]) continue; // own fingers must not crush their own skin
+                int part = c.Part[k];
+                if (part >= 0 && (_region[v] < 0 || (SoftFleshDeformer.SelfMask[part] & (1 << _region[v])) == 0)) continue;
                 Vector3 centre = ClosestOnSegment(pa, pb, p);
                 Vector3 diff = p - centre;
                 float d2 = diff.sqrMagnitude;

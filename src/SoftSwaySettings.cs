@@ -158,7 +158,8 @@ namespace SoftSway
         public bool TouchEnabled;          // Touch / Dent
         public float TouchDepth = 1f;      // 0..2, how deep fingers and palms press in
         public float TouchRecovery = 1f;   // 0..2, how fast the dent springs back (low = slow, gooey)
-        public bool TouchSelf;             // own hands dent own body too
+        public bool TouchSelf = true;      // own hands dent own body too (only matters once Touch is on)
+        public bool TouchSelfBody;         // own arms, breasts, thighs press against each other
         public bool TouchBodies;           // other characters' whole bodies collide, not only hands
         public bool TouchItems;            // Studio items marked as colliders press into the skin
         public float TouchSquish = 1f;     // 0..3, skin spreads and bulges around a dent (grab & stretch)
@@ -180,6 +181,7 @@ namespace SoftSway
             TouchDepth = o.TouchDepth;
             TouchRecovery = o.TouchRecovery;
             TouchSelf = o.TouchSelf;
+            TouchSelfBody = o.TouchSelfBody;
             TouchBodies = o.TouchBodies;
             TouchItems = o.TouchItems;
             TouchSquish = o.TouchSquish;
@@ -197,6 +199,7 @@ namespace SoftSway
             d["touch.depth"] = TouchDepth;
             d["touch.recovery"] = TouchRecovery;
             d["touch.self"] = TouchSelf;
+            d["touch.selfbody"] = TouchSelfBody;
             d["touch.bodies"] = TouchBodies;
             d["touch.items"] = TouchItems;
             d["touch.squish"] = TouchSquish;
@@ -214,6 +217,7 @@ namespace SoftSway
             TouchDepth = Val.Float(d, "touch.depth", 0f, SliderMax, TouchDepth);
             TouchRecovery = Val.Float(d, "touch.recovery", 0f, RegionSettings.SliderMax, TouchRecovery);
             TouchSelf = Val.Bool(d, "touch.self", TouchSelf);
+            TouchSelfBody = Val.Bool(d, "touch.selfbody", TouchSelfBody);
             TouchBodies = Val.Bool(d, "touch.bodies", TouchBodies);
             TouchItems = Val.Bool(d, "touch.items", TouchItems);
             TouchSquish = Val.Float(d, "touch.squish", 0f, SliderMax, TouchSquish);

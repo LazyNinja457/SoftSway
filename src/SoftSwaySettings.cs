@@ -174,6 +174,9 @@ namespace SoftSway
         public bool LimbEnabled;           // Limb Jelly
         public float LimbAmount = 1f;      // 0..2
 
+        public bool PushEnabled;           // Hands push breasts & butt (jiggle-bone colliders on every finger)
+        public float PushStrength = 1f;    // 0..3, collider size
+
         public bool AnyEnabled { get { return TouchEnabled || FaceEnabled || LimbEnabled || RippleEnabled || CreaseAmount > 0f; } }
 
         public void CopyFrom(FleshSettings o)
@@ -193,6 +196,8 @@ namespace SoftSway
             FaceAmount = o.FaceAmount;
             LimbEnabled = o.LimbEnabled;
             LimbAmount = o.LimbAmount;
+            PushEnabled = o.PushEnabled;
+            PushStrength = o.PushStrength;
         }
 
         internal void Write(Dictionary<string, object> d)
@@ -212,6 +217,8 @@ namespace SoftSway
             d["face.amount"] = FaceAmount;
             d["limb.enabled"] = LimbEnabled;
             d["limb.amount"] = LimbAmount;
+            d["push.enabled"] = PushEnabled;
+            d["push.strength"] = PushStrength;
         }
 
         internal void Read(Dictionary<string, object> d)
@@ -231,6 +238,8 @@ namespace SoftSway
             LimbAmount = Val.Float(d, "limb.amount", 0f, SliderMax, LimbAmount);
             RippleEnabled = Val.Bool(d, "ripple.enabled", RippleEnabled);
             RippleAmount = Val.Float(d, "ripple.amount", 0f, SliderMax, RippleAmount);
+            PushEnabled = Val.Bool(d, "push.enabled", PushEnabled);
+            PushStrength = Val.Float(d, "push.strength", 0f, SliderMax, PushStrength);
         }
     }
 

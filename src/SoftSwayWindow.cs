@@ -254,6 +254,13 @@ namespace SoftSway
             changed |= Slider("Amount", "Size of the ripple.", ref f.RippleAmount, 0f, 3f, 1f);
             GUI.enabled = _selected.Settings.Enabled;
 
+            GUILayout.Label(B("Hands push breasts & butt"), _header);
+            changed |= Toggle(ref f.PushEnabled, " Hands shove the breasts and butt",
+                "Every finger and palm (hers and other characters') pushes her breast and butt jiggle bones, so a hand moves the whole breast aside and it springs back. Works with the dents.");
+            GUI.enabled = _selected.Settings.Enabled && f.PushEnabled;
+            changed |= Slider("Push strength", "Size of the finger and palm colliders. Bigger = the hand shoves further.", ref f.PushStrength, 0f, 3f, 1f);
+            GUI.enabled = _selected.Settings.Enabled;
+
             GUILayout.Label(B("Butt Crease"), _header);
             changed |= Slider("Fold depth", "Pulls in the fold under the butt cheeks so they read as separate from the thighs, " +
                 "and stops the butt wobble at the fold. 0 = off.", ref f.CreaseAmount, 0f, 3f, 0f);

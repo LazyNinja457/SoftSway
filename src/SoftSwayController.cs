@@ -22,6 +22,8 @@ namespace SoftSway
 
         /// <summary>Mesh soft-body (Touch / Dent, Face Wobble, Limb Jelly). Null until the first reload.</summary>
         internal SoftFleshDeformer Flesh { get { return _flesh; } }
+        private HandPush _push;
+        internal HandPush Push { get { return _push; } }
 
         // Impulse triggers (Breast, Butt, Cheek). Runtime only, never saved to the card.
         public const int ImpulseBreast = 0, ImpulseButt = 1, ImpulseCheek = 2;
@@ -62,6 +64,7 @@ namespace SoftSway
 
         protected override void OnDestroy()
         {
+            if (_push != null) { _push.Remove(); _push = null; }
             All.Remove(this);
             if (_flesh != null) _flesh.Restore();
             base.OnDestroy();
@@ -83,6 +86,8 @@ namespace SoftSway
             _applier = new NativeChainApplier(ChaControl);
             if (_flesh != null) _flesh.Restore(); // original meshes back before the new card loads
             _flesh = new SoftFleshDeformer(ChaControl);
+            if (_push != null) _push.Remove();
+            _push = new HandPush(ChaControl);
             for (int i = 0; i < _impulse.Length; i++) _impulse[i] = false;
 
             PluginData data = GetExtendedData();
@@ -150,6 +155,7 @@ namespace SoftSway
             // other pose tools move the hand bones late in the frame, after this LateUpdate.
             _fleshSettings = on ? Settings.Flesh : null;
             _fleshFrame = Time.frameCount;
+            HandPush.SyncFrame(); // once per frame for everyone
             if (!_hooked) { Camera.onPreCull += FleshBeforeRender; _hooked = true; }
 
             CurrentWear = DetectWear();

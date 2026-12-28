@@ -120,12 +120,37 @@ namespace SoftSway
             SetExtendedData(data);
         }
 
+        private FleshSettings _fleshSettings;
+        private int _fleshFrame = -1, _fleshDone = -1;
+        private static bool _hooked;
+
+        /// <summary>
+        /// Unity's own per-camera callback (no patching): the first camera of each frame runs every character's
+        /// soft flesh once, after all LateUpdates, so fingers are measured where they are drawn.
+        /// </summary>
+        private static void FleshBeforeRender(Camera cam)
+        {
+            int frame = Time.frameCount;
+            for (int i = 0; i < All.Count; i++)
+            {
+                SoftSwayController c = All[i];
+                if (c == null || c._flesh == null || c._fleshFrame != frame || c._fleshDone == frame) continue;
+                c._fleshDone = frame;
+                try { c._flesh.Tick(c._fleshSettings, c); }
+                catch (System.Exception e) { SoftSwayPlugin.Log.LogWarning("Soft flesh: " + e.Message); }
+            }
+        }
+
         private void LateUpdate()
         {
             if (ChaControl == null || !ChaControl.loadEnd || _applier == null) return;
 
             bool on = Settings.Enabled && SoftSwayPlugin.MasterSwitch.Value;
-            _flesh.Tick(on ? Settings.Flesh : null, this);
+            // Soft flesh runs just before the camera draws (see FleshBeforeRender): Studio FK, KKPE and
+            // other pose tools move the hand bones late in the frame, after this LateUpdate.
+            _fleshSettings = on ? Settings.Flesh : null;
+            _fleshFrame = Time.frameCount;
+            if (!_hooked) { Camera.onPreCull += FleshBeforeRender; _hooked = true; }
 
             CurrentWear = DetectWear();
             CurrentSize = DetectBreastSize();

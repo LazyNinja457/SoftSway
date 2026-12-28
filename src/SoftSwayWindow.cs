@@ -289,9 +289,26 @@ namespace SoftSway
                 "Keep the outlines visible while you pose. Turn off before taking screenshots or renders."));
 
             SoftFleshDeformer d = _selected.Flesh;
-            string state = d == null || !d.HasClones ? "not in use"
+            string state = d == null || !d.HasClones ? "not in use (turn on an option above)"
                 : (d.Active ? "active" : "sleeping") + "  (body " + d.BodyVertexCount + ", face " + d.FaceVertexCount + " vertices)";
             GUILayout.Label("Mesh: " + state, _small);
+            if (d != null && d.HasClones)
+            {
+                GUILayout.Label("Colliders: " + d.LastColliders + " in scene" + (d.LastBoxes > 0 ? " + " + d.LastBoxes + " item boxes" : ""), _small);
+                if (d.Body != null) GUILayout.Label("Body: " + d.Body.Report(d.BodyScale), _small);
+                if (d.Face != null) GUILayout.Label("Face: " + d.Face.Report(d.BodyScale), _small);
+            }
+            GUILayout.BeginHorizontal();
+            GUI.enabled = d != null && d.HasClones && !d.Testing;
+            if (GUILayout.Button(new GUIContent(d != null && d.Testing ? "Testing..." : "Test dent (2 s)",
+                "Presses a test ball into her left breast for 2 seconds and writes the result to the log. " +
+                "If you see a dent, the mesh side works.")))
+            {
+                d.TestDent();
+                Flash("Testing: watch her left breast. Result is written to the log.");
+            }
+            GUI.enabled = _selected.Settings.Enabled;
+            GUILayout.EndHorizontal();
         }
 
         private void DrawStudioItems()

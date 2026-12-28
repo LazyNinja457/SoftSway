@@ -135,6 +135,29 @@ namespace SoftSway
         public int FaceVertexCount { get { return _face == null ? 0 : _face.N; } }
         public bool HasClones { get { return _body != null || _face != null; } }
 
+        // ---- diagnostics shown in the window (and logged by Test dent)
+        public int LastColliders { get; private set; }
+        public int LastBoxes { get; private set; }
+        public FleshMesh Body { get { return _body; } }
+        public FleshMesh Face { get { return _face; } }
+        public bool Testing { get { return Time.time < _testUntil; } }
+        private float _testUntil = -1f;
+        private bool _testLogged = true;
+
+        /// <summary>Press a test collider into the left breast for two seconds and log what happened.</summary>
+        public void TestDent()
+        {
+            _testUntil = Time.time + 2f;
+            _testLogged = false;
+            _wake = true;
+        }
+
+        public string Report()
+        {
+            return "colliders in scene " + LastColliders + " (+" + LastBoxes + " item boxes) | body: " +
+                   (_body == null ? "no mesh" : _body.Report(BodyScale)) + " | face: " + (_face == null ? "no mesh" : _face.Report(BodyScale));
+        }
+
         /// <summary>Torso length (hips to neck) in world units; everything scales with it.</summary>
         public float BodyScale
         {
@@ -294,21 +317,53 @@ namespace SoftSway
 
             // Contacts: needed for dents, and for detecting hits when Ripple is on.
             _c.Begin();
-            bool touch = s.TouchEnabled && s.TouchDepth > 0f;
+            bool testing = Testing;
+            bool touch = (s.TouchEnabled && s.TouchDepth > 0f) || testing;
             if (touch || ripple)
             {
                 GatherColliders(self, s);
+                if (testing) AddTestCollider(scale);
                 _c.Finish(dt);
             }
+            LastColliders = _c.Count;
+            LastBoxes = _c.BoxCount;
 
             bool wake = _wake;
             _wake = false;
-            float dentScale = touch ? s.TouchDepth : 0f;
+            float dentScale = touch ? Mathf.Max(s.TouchDepth, testing ? 1f : 0f) : 0f;
             if (_body != null) _body.Tick(_springs, _c, dentScale, s.TouchSquish, s.TouchRecovery, scale, dt, wake);
             if (_face != null) _face.Tick(_springs, _c, dentScale, s.TouchSquish, s.TouchRecovery, scale, dt, wake);
 
             if (ripple) Ripple(self, s, scale, limbs, face);
             _c.Commit();
+
+            if (testing && !_testLogged && Time.time > _testUntil - 1f)
+            {
+                _testLogged = true; // once, halfway through the test
+                SoftSwayPlugin.Log.LogInfo("Test dent: " + Report());
+            }
+        }
+
+        private void AddTestCollider(float scale)
+        {
+            Transform tip = FindTestBone();
+            if (tip == null) return;
+            Transform root = tip.parent;
+            Vector3 dir = root != null ? (tip.position - root.position) : _cha.transform.forward;
+            dir = dir.sqrMagnitude > 1e-8f ? dir.normalized : _cha.transform.forward;
+            float r = 0.07f * scale;
+            // Just outside the breast tip, moving in and out so the dent and its spring-back are both visible.
+            float push = 0.5f + 0.5f * Mathf.Sin(Time.time * 6f);
+            Vector3 p = tip.position + dir * (r * (1.2f - push * 0.9f));
+            _c.Add(p, p, r, 99999, false);
+        }
+
+        private Transform _testBone;
+        private Transform FindTestBone()
+        {
+            if (_testBone == null && _cha != null && _cha.objBodyBone != null)
+                _testBone = FindDeep(_cha.objBodyBone.transform, "cf_j_bust03_L") ?? FindDeep(_cha.objBodyBone.transform, "cf_j_spine02");
+            return _testBone;
         }
 
         private static bool SpringOn(int i, bool limbs, bool face, bool ripple)
@@ -702,6 +757,16 @@ namespace SoftSway
 
         public int N;
         public bool Deformed;
+        public int LastNear, LastNearBoxes, LastPressed;
+        private float _lastMaxDent;  // mesh units
+        private float _meshPerWorld = 1f;
+
+        public string Report(float torso)
+        {
+            float pct = torso > 0f ? _lastMaxDent / _meshPerWorld / torso * 100f : 0f;
+            return N + " verts, " + LastNear + " colliders near" + (LastNearBoxes > 0 ? " +" + LastNearBoxes + " boxes" : "") +
+                   ", " + LastPressed + " verts pressed, deepest " + pct.ToString("0.0") + "% of torso" + (Deformed ? "" : " (asleep)");
+        }
 
         private SkinnedMeshRenderer _r;
         private Mesh _original, _clone;
@@ -1033,10 +1098,15 @@ namespace SoftSway
                 if (bounds.SqrDistance(StudioColliders.BoxCenter[b]) < reach * reach) _activeBox[activeBoxes++] = b;
             }
 
+            LastNear = active;
+            LastNearBoxes = activeBoxes;
+
             // ---- sleep: nothing near, every spring and dent settled
             if (active == 0 && activeBoxes == 0 && !anySpring && _liveDents == 0 && !wake)
             {
                 if (Deformed) WriteRest();
+                LastPressed = 0;
+                _lastMaxDent = 0f;
                 return;
             }
 
@@ -1047,7 +1117,8 @@ namespace SoftSway
             float w = 2f * Mathf.PI * f;
             float kRec = w * w, cRec = 2f * 0.45f * w;
 
-            int live = 0;
+            int live = 0, pressed = 0;
+            float maxDent = 0f;
             for (int k = 0; k < _canonCount; k++)
             {
                 int v = _canon[k];
@@ -1076,6 +1147,12 @@ namespace SoftSway
                         vel = Vector3.zero;
                     }
                     else live++;
+                    if (target.sqrMagnitude > 0f)
+                    {
+                        pressed++;
+                        float m = x.magnitude;
+                        if (m > maxDent) maxDent = m;
+                    }
 
                     _dent[v] = x;
                     _dentVel[v] = vel;
@@ -1087,6 +1164,9 @@ namespace SoftSway
                 _disp[v] = d;
             }
             _liveDents = live;
+            LastPressed = pressed;
+            _lastMaxDent = maxDent;
+            if (_slotCount > 0 && _toMesh[0] > 0f) _meshPerWorld = _toMesh[0];
 
             for (int i = 0; i < N; i++) _outV[i] = _base[i] + _disp[_weld[i]];
             _clone.SetVertices(_outV);

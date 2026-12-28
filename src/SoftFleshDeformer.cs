@@ -1591,6 +1591,43 @@ namespace SoftSway
                 else sb.Append("  (no contacts prepared this frame)");
                 sb.Append('\n');
             }
+
+            // 4. where the skin is dented right now, and which collider is closest to that spot (drawn positions)
+            var dented = new List<int>();
+            for (int k2 = 0; k2 < _canonCount; k2++)
+            {
+                int v = _canon[k2];
+                if (Mathf.Abs(_disp[v].magnitude) / mpw > torso * 0.003f) dented.Add(v);
+            }
+            dented.Sort((x, y) => _disp[y].sqrMagnitude.CompareTo(_disp[x].sqrMagnitude));
+            sb.Append("  dented verts ").Append(dented.Count).Append('\n');
+            var shown = new List<Vector3>();
+            for (int i = 0; i < dented.Count && shown.Count < 6; i++)
+            {
+                int v = dented[i];
+                Vector3 w = bakedWorld[v];
+                bool near = false;
+                for (int j = 0; j < shown.Count; j++) if ((shown[j] - w).magnitude < torso * 0.08f) near = true;
+                if (near) continue;
+                shown.Add(w);
+                float bd = float.MaxValue; int bk = -1;
+                for (int k = 0; k < c.Count; k++)
+                {
+                    float d = (w - ClosestOnSegment(c.A[k], c.B[k], w)).magnitude - c.R[k];
+                    if (d < bd) { bd = d; bk = k; }
+                }
+                // where we think this vertex is, from our own mesh->world mapping
+                Vector3 mine = w;
+                Transform bone = _dom[v] < _bones.Length ? _bones[_dom[v]] : null;
+                if (bone != null) mine = (bone.localToWorldMatrix * _bind[_dom[v]]).MultiplyPoint3x4(_rest[v]);
+                string bn = bone != null ? bone.name : "?";
+                sb.Append("    dent ").Append((_disp[v].magnitude / mpw / torso * 100f).ToString("0.00")).Append("% on ").Append(bn)
+                  .Append(" (w ").Append(_domW[v].ToString("0.00")).Append(")  closest collider #")
+                  .Append(bk >= 0 ? (c.Key[bk] % SoftFleshDeformer.KeyStride).ToString() : "-").Append(bk >= 0 && c.Self[bk] ? " own" : "")
+                  .Append(" gap ").Append(bk >= 0 ? (bd / torso * 100f).ToString("0.0") : "-").Append("%  our position off by ")
+                  .Append(((mine - w).magnitude / torso * 100f).ToString("0.0")).Append("%  sd ")
+                  .Append((_sd[v] / torso * 100f).ToString("0.00")).Append("% tgt ").Append((_st[v] / torso * 100f).ToString("0.00")).Append("%\n");
+            }
             return sb.ToString();
         }
 
